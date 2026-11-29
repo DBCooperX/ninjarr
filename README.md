@@ -137,7 +137,7 @@ When a device can't play a file directly, Emby converts it. On the CPU that can 
 - **ninjarr:** Dojo → System shows when a new version is out and what's in it. *Update* backs up first, then moves every app to the versions tested for that release.
 - **Tested app versions:** every night a bot builds the whole stack with the newest app images and runs every check, including a simulated AIOStreams outage that must not cost the library anything. What passes becomes a new ninjarr release by itself.
 - **Can't wait?** System lists newer app versions. *Try it* upgrades one app and checks everything; if anything fails it rolls back by itself, and *Go back* undoes it later.
-- **The VM** installs security updates nightly and offers *Restart now* when one needs it.
+- **The VM** installs security updates nightly and offers *Restart now* when one needs it. System → Maintenance can restart it any time.
 
 ### Backups
 
