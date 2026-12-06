@@ -11,3 +11,4 @@ __pycache__/
 .DS_Store
 ninjarr.env.before-restore-*
 .ninjarr-*.log
+.pytest_cache/

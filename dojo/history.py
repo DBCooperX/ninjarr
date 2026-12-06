@@ -6,6 +6,7 @@ first run it also brings in what Emby's activity log remembers, so the history d
 
 Nothing in here talks to the apps directly; app.py hands in functions that return the current
 sessions and the activity log, so this file only records and counts."""
+import ipaddress
 import re
 import sqlite3
 import threading
@@ -153,9 +154,19 @@ SERIES_TEXT = re.compile(r"^(?P<series>.+?) - S(?P<s>\d+), ?Ep(?P<e>\d+)(?: - (?
 RECORDING_TEXT = re.compile(r"^(?P<ch>.+?) - .+? \d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2}$")
 
 
-def describe_text(what):
+# Emby's log names a live TV channel "<channel> <number>", e.g. "CH: Sport 1 HD 1219"
+CHANNEL_TEXT = re.compile(r"^(?P<ch>.+?\S)\s+(?P<n>\d{1,5})$")
+
+
+def _norm(name):
+    return re.sub(r"\s+", " ", name or "").strip().lower()
+
+
+def describe_text(what, channels=()):
     """What Emby's log says was played, when the item itself is gone from Emby (a replaced file, a
-    live TV programme that has passed): "Series - S5, Ep7 - Name" or "Channel - Programme 2026_10_20_17_00_00"."""
+    live TV programme that has passed, a channel Emby made anew): "Series - S5, Ep7 - Name",
+    "Channel - Programme 2026_10_20_17_00_00" or "Channel 1219". CHANNELS: names of channels known
+    from elsewhere (Emby's channel list, plays Dojo recorded), lower case."""
     m = SERIES_TEXT.match(what or "")
     if m:
         s, e = int(m.group("s")), int(m.group("e"))
@@ -164,15 +175,27 @@ def describe_text(what):
     m = RECORDING_TEXT.match(what or "")
     if m:
         return {"kind": "channel", "via": "livetv", "grp": m.group("ch").strip(), "title": m.group("ch").strip()}
+    m = CHANNEL_TEXT.match(what or "")
+    if m:
+        ch, n = m.group("ch").strip(), m.group("n")
+        # a known channel; else IPTV's usual "XX: Name" / "A | B" with a channel number of two digits
+        # or more that isn't a year, so a film like "Apollo 13" or "Mission: Impossible 2" stays a film
+        if _norm(ch) in channels or (len(n) >= 2 and not 1900 <= int(n) <= 2099 and re.search(r"[:|#]", ch)):
+            return {"kind": "channel", "via": "livetv", "grp": ch, "title": ch}
     return None
+
+
+def known_channels(db):
+    return {_norm(r[0]) for r in db.execute("SELECT DISTINCT grp FROM plays WHERE kind = 'channel' AND grp IS NOT NULL")}
 
 
 def tidy_log_plays(db):
     """Plays from Emby's log whose item was already gone got the log's raw text as their name:
     sort them under their series or channel like every other play."""
-    for r in db.execute("SELECT id, grp, title FROM plays WHERE origin = 'emby-log' AND (grp = title OR kind IS NULL OR kind = 'other')").fetchall():
-        d = describe_text(r["grp"]) or describe_text(r["title"])
-        if d:
+    channels = known_channels(db)
+    for r in db.execute("SELECT id, kind, grp, title FROM plays WHERE origin = 'emby-log' AND (grp = title OR kind IS NULL OR kind = 'other')").fetchall():
+        d = describe_text(r["grp"], channels) or describe_text(r["title"], channels)
+        if d and not (d["kind"] == "channel" and r["kind"] == "channel"):
             db.execute("UPDATE plays SET kind = ?, via = ?, grp = ?, title = ?, season = ?, episode = ? WHERE id = ?",
                        (d["kind"], d["via"], d["grp"], d["title"], d.get("season"), d.get("episode"), r["id"]))
     db.commit()
@@ -340,6 +363,39 @@ def codec_players(codec, since):
         out["direct"].pop(name, None)
     db.close()
     return out
+
+def _at_home(ip):
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return None
+
+
+def capped(since):
+    """Plays Emby converted only because of a bitrate limit (the player's quality setting, the
+    viewer's connection or Emby's limit for streams away from home), split into at home and away by
+    the viewer's address. None without a history."""
+    db = _open()
+    if not db:
+        return None
+    w, a = _where(since=since)
+    total, capped_s, away_s = 0.0, 0.0, 0.0
+    players = defaultdict(lambda: [0.0, 0.0])          # (device, app) → capped seconds, of them away
+    for device, client, method, reasons, ip, watched in db.execute(
+            f"SELECT device, client, method, reasons, ip, watched FROM plays WHERE {w} AND COALESCE(via, '') != 'livetv'", a):
+        total += watched
+        if method == "transcoding" and "bitrate" in (reasons or ""):
+            capped_s += watched
+            away = _at_home(ip) is False
+            away_s += watched if away else 0
+            p = players[(device or "", player_name(client))]
+            p[0] += watched; p[1] += watched if away else 0
+    db.close()
+    return {"hours": H(total), "capped_h": H(capped_s), "away_h": H(away_s),
+            "pct": round(100 * capped_s / total) if total else 0,
+            "players": [{"device": d, "app": app_, "hours": H(c), "away": aw >= c / 2}
+                        for (d, app_), (c, aw) in sorted(players.items(), key=lambda kv: -kv[1][0])]}
+
 
 # ─────────────────────────────────────────────── the numbers
 H = lambda s: round(s / 3600, 1)

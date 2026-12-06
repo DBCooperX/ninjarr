@@ -48,17 +48,33 @@ backup() {
   stage=$(mktemp -d "$dir/.staging.XXXX")
   mkdir -p "$stage/appdata" "$stage/library"
 
-  # Dispatcharr keeps a PostgreSQL database, which can only be copied while it's stopped.
-  # That interrupts live TV for the few seconds the copy takes; everything else keeps running.
-  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx dispatcharr; then
-    docker stop dispatcharr >/dev/null && dispatcharr_was_up=1
+  local -a ex=(--exclude=./dispatcharr) dex=()
+  for x in "${BACKUP_EXCLUDES[@]}"; do
+    ex+=(--exclude="$x")
+    case $x in                    # the same rules, seen from inside Dispatcharr's own folder
+      ./dispatcharr/*) dex+=(--exclude="./${x#./dispatcharr/}") ;;
+      './*/'*) dex+=(--exclude="./${x#./\*/}") ;;
+      ./*) ;;
+      *) dex+=(--exclude="$x") ;;
+    esac
+  done
+  copy_tree "$NINJARR_DATA/appdata" "$stage/appdata" "${ex[@]}" || { rm -rf "$stage"; die "copying the app data failed — see $LOG"; }
+  # Dispatcharr keeps a PostgreSQL database, which must not change while it's copied. It's paused
+  # (frozen, not stopped) for the few seconds its own folder takes: live TV stalls briefly instead of
+  # dropping, and the copy is what a sudden power cut would leave, which PostgreSQL recovers from
+  # by itself at its next start. Stopping it used to cut live TV for the whole app data copy, and
+  # restarted it every night.
+  if [[ -d "$NINJARR_DATA/appdata/dispatcharr" ]]; then
+    mkdir -p "$stage/appdata/dispatcharr"
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx dispatcharr; then
+      docker pause dispatcharr >/dev/null && dispatcharr_was_up=1
+    fi
+    if ! copy_tree "$NINJARR_DATA/appdata/dispatcharr" "$stage/appdata/dispatcharr" "${dex[@]}"; then
+      (( dispatcharr_was_up )) && docker unpause dispatcharr >/dev/null
+      rm -rf "$stage"; die "copying Dispatcharr's data failed — see $LOG"
+    fi
+    (( dispatcharr_was_up )) && docker unpause dispatcharr >/dev/null
   fi
-  local -a ex=(); for x in "${BACKUP_EXCLUDES[@]}"; do ex+=(--exclude="$x"); done
-  if ! copy_tree "$NINJARR_DATA/appdata" "$stage/appdata" "${ex[@]}"; then
-    (( dispatcharr_was_up )) && docker start dispatcharr >/dev/null
-    die "copying the app data failed — see $LOG"
-  fi
-  (( dispatcharr_was_up )) && docker start dispatcharr >/dev/null
   # the library is only symlinks into AIOStreams — tiny, but the arrs need every one of them
   if [[ -d "$NINJARR_DATA/library" ]] && ! copy_tree "$NINJARR_DATA/library" "$stage/library"; then
     rm -rf "$stage"; die "copying the library failed — see $LOG"

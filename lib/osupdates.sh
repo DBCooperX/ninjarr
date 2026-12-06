@@ -112,7 +112,7 @@ memory_status() {
 # while "memory in use" can still look fine), the data disk, and how often Docker's DNS had more
 # lookups waiting than it can hold. A line per run goes to .state/system.tsv (7 days: time, CPU %,
 # memory available MB, swap used MB, % of time waiting for memory (some apps / all apps), data disk
-# used and size MB, DNS pile-ups, network bytes in and out since boot); the names
+# used and size MB, DNS pile-ups, network bytes in and out since boot, MB of Emby's files for conversions under way); the names
 # being looked up during such a pile-up go to .state/dns.tsv, so Dojo can say who was asking.
 system_status() {
   local now prev pts=0 pcpu=0 pidle=0 psome=0 pfull=0 cpu idle some full dt cpu_pct some_pct full_pct
@@ -136,6 +136,11 @@ system_status() {
     full_pct=$(awk -v d="$(( ${full:-0} - pfull ))" -v t="$dt" 'BEGIN{v=d / (t * 10000); if (v < 0) v=0; printf "%.2f", v}')
   fi
   read -r dused dsize < <(df -B1M --output=used,size "${NINJARR_DATA:-/}" 2>/dev/null | awk 'NR==2{print $1, $2}')
+  # Emby's files for what it's converting right now: they come and go with what's watched, tens
+  # of GB on a busy evening, so the disk forecast leaves them out
+  local conv=0 d="${NINJARR_DATA:-/nonexistent}/appdata/emby/transcoding-temp"
+  [[ -d "$d" ]] && conv=$(du -sm "$d" 2>/dev/null | cut -f1)
+  [[ "$conv" =~ ^[0-9]+$ ]] || conv=0
   # the VM's network card (the one the default route uses): bytes in and out since it started
   local nic rxb=0 txb=0
   nic=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
@@ -155,8 +160,8 @@ system_status() {
   if [[ -d "$ROOT/.state" ]]; then
     local mavail swused
     read -r mavail swused < <(awk '/^MemAvailable:/{a=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END {print int(a/1024), int((st-sf)/1024)}' /proc/meminfo)
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$cpu_pct" "$mavail" "$swused" "$some_pct" "$full_pct" \
-      "${dused:-0}" "${dsize:-0}" "${piles:-0}" "$rxb" "$txb" >>"$ROOT/.state/system.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$cpu_pct" "$mavail" "$swused" "$some_pct" "$full_pct" \
+      "${dused:-0}" "${dsize:-0}" "${piles:-0}" "$rxb" "$txb" "$conv" >>"$ROOT/.state/system.tsv"
     local f; for f in system dns; do
       [[ -f "$ROOT/.state/$f.tsv" ]] || continue
       awk -F'\t' -v cut=$((now - 7 * 86400)) '$1 >= cut' "$ROOT/.state/$f.tsv" >"$ROOT/.state/$f.tsv.new" && mv "$ROOT/.state/$f.tsv.new" "$ROOT/.state/$f.tsv"

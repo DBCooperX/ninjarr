@@ -38,6 +38,12 @@ jobs:
         run: |
           python3 -m py_compile dojo/*.py dojo/catalog/update.py ci/newer_versions.py
           node --check dojo/static/dojo.js && node --check dojo/static/sw.js
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: test the dojo backend's numbers with made-up data
+        run: |
+          python -m pip install --quiet pytest flask requests
+          python -m pytest -q tests
 
   env-example:
     runs-on: ubuntu-latest

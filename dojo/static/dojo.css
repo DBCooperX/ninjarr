@@ -155,7 +155,8 @@ input::placeholder { color: var(--faint); }
 .link .who { font-size: .8rem; color: var(--muted); }
 @media (max-width: 640px) {
   .hero { padding: 22px 18px 18px; border-radius: 18px; }
-  .week { gap: 18px; } .week b { font-size: 1.3rem; }
+  .week { display: grid; grid-template-columns: repeat(3, auto); gap: 14px 18px; justify-content: start; } .week b { font-size: 1.3rem; }
+  .week div:nth-child(4) { grid-column: 1 / -1; }      /* today's traffic: a sentence, on a line of its own */
   .link { flex: 1 0 62px; }
   .node { width: 42px; height: 42px; border-radius: 14px; } .node .appicon { width: 22px; height: 22px; }
   .link::after { top: 20px; left: calc(50% + 25px); width: calc(100% - 50px); }

@@ -69,13 +69,15 @@ def _parse_system(lines):
             continue
         out.append({"t": p[0], "cpu": p[1] or 0, "avail": p[2], "swap": p[3] or 0, "some": p[4] or 0, "full": p[5] or 0,
                     "dused": p[6], "dsize": p[7], "piles": int(p[8] or 0),
-                    "rx": p[9] if len(p) > 10 else None, "tx": p[10] if len(p) > 10 else None})
+                    "rx": p[9] if len(p) > 10 else None, "tx": p[10] if len(p) > 10 else None,
+                    "conv": p[11] if len(p) > 11 else None})
     return out
 
 
 def read_system(state, since=0):
     """.state/system.tsv: time, CPU %, memory available MB, swap used MB, % of time waiting for
-    memory (some apps / all apps), disk used / size MB, DNS pile-ups, network bytes in / out."""
+    memory (some apps / all apps), disk used / size MB, DNS pile-ups, network bytes in / out, and
+    (since 1.6.0) MB of Emby's conversion files."""
     return [r for r in _rows(state / "system.tsv", _parse_system) or [] if r["t"] >= since]
 
 
@@ -140,7 +142,7 @@ def transferred(rows, since, rx="rx", tx="tx"):
 
 
 def today_traffic(state):
-    """For Home: what Emby sent to the players today, and what AIOStreams fetched from usenet for it."""
+    """For Home: what Emby sent to the players today, and what AIOStreams fetched from usenet today."""
     midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     rows = read_memory(state, midnight - 3600)          # the reading before midnight is the starting point
     emby, aio = transferred(rows.get("emby", []), midnight), transferred(rows.get("aiostreams", []), midnight)
@@ -215,12 +217,13 @@ MIN_SPAN = 2 * 86400     # two days before an app's memory is judged
 
 def app_trend(rows, limit_mb):
     """Whether an app's memory keeps growing: the floor it falls back to when quiet (the lowest
-    reading of each 6 hours) rising steadily for two days or more. A restart — memory dropping by
-    40% at once, or the network counters starting again — begins a new record."""
+    reading of each 6 hours) rising steadily for two days or more. A restart (the app's network
+    counters starting again) begins a new record. Memory falling back by itself doesn't: Emby drops
+    by half when a conversion ends, and judging only from there on never reached two days."""
     start = 0
     for i in range(1, len(rows)):
         a, b = rows[i - 1], rows[i]
-        if b["mb"] < 0.6 * a["mb"] or (a["rx"] is not None and b["rx"] is not None and b["rx"] < a["rx"]):
+        if a["rx"] is not None and b["rx"] is not None and b["rx"] < a["rx"]:
             start = i
     seg = rows[start:]
     if not seg:
@@ -244,7 +247,9 @@ def app_trend(rows, limit_mb):
 
 
 def disk_trend(rows):
-    pts = [(r["t"], r["dused"]) for r in rows if r["dused"]]
+    # without Emby's conversion files: an evening of converting fills tens of GB that are gone by
+    # morning, and isn't the disk filling up
+    pts = [(r["t"], r["dused"] - (r["conv"] or 0)) for r in rows if r["dused"]]
     if len(pts) < 12 or pts[-1][0] - pts[0][0] < 86400:
         return {"state": "collecting"}
     slope, r2 = fit([(t - pts[0][0]) / 86400 for t, _ in pts], [u for _, u in pts])
@@ -328,7 +333,8 @@ def page(state, hs, window="24h"):
         "ok": True, "window": window, "labels": labels, "step": step, "series": series,
         "since": srows_all[0]["t"] if srows_all else None, "sampled": last["t"] if last else None,
         "now": {**lv, "mem_total_mb": total, "cores": ((hs or {}).get("system") or {}).get("cores"),
-                "disk_used_mb": last["dused"] if last else None, "disk_size_mb": last["dsize"] if last else None},
+                "disk_used_mb": last["dused"] if last else None, "disk_size_mb": last["dsize"] if last else None,
+                "conv_mb": last["conv"] if last else None},
         "ceilings_mb": sum(v for v in limits.values() if v),
         # the whole VM over the period, in MB (its counters are bytes)
         "net_mb": {k: round(v / 1048576) for k, v in (transferred(srows_all, since) or {}).items()} or None,
@@ -341,7 +347,8 @@ def page(state, hs, window="24h"):
     }
 
 
-# ── the health checks (Home → Host), from the same numbers
+# ── the health checks (Home), from the same numbers. Only warnings: on a VM with room to spare these
+# stayed silent for weeks, and a row of "fine" for each only buried what does need a look.
 def checks(state, hs, check):
     now = time.time()
     rows = read_system(state, now - 7 * 86400)
@@ -361,10 +368,6 @@ def checks(state, hs, check):
         out.append(check("Server", "Waiting for memory", "warn",
                          f"At {at(worst['t'])} apps spent {worst['some']:.0f}% of five minutes waiting for memory — the VM was short "
                          "of it then. Stats → Server shows who held what.", more))
-    elif wait_now is not None or day:
-        top = max([wait_now or 0] + [r["some"] for r in day])
-        out.append(check("Server", "Waiting for memory", "ok",
-                         "never in the last 24 hours" if top < 0.05 else f"at most {top:.1f}% of the time in the last 24 hours"))
 
     mem = (hs or {}).get("memory") or {}
     limits = {a["name"]: a.get("limit_mb") for a in mem.get("apps") or []}
@@ -372,7 +375,6 @@ def checks(state, hs, check):
               if name in NAMES and rs and now - rs[-1]["t"] < 3600}
     soon = sorted(((n, t) for n, t in trends.items() if t.get("to_limit_days") is not None and t["to_limit_days"] <= 7),
                   key=lambda x: x[1]["to_limit_days"])
-    growing = [(n, t) for n, t in trends.items() if t["state"] == "growing"]
     if soon:
         name, t = soon[0]
         d = datetime.fromtimestamp(now + t["to_limit_days"] * 86400)
@@ -382,13 +384,6 @@ def checks(state, hs, check):
                          f"{nice(name)} has grown about {t['per_day']} MB a day for {t['days']:g} days and reaches its "
                          f"{gb(limits.get(name) or 0)} ceiling {when}. Restarting it frees the memory for now.",
                          {"job": f"restart {name}", "label": f"Restart {nice(name)}"}))
-    elif growing:
-        out.append(check("Server", "Memory trend", "ok", "growing slowly: " + ", ".join(f"{nice(n)} about {t['per_day']} MB a day" for n, t in growing)))
-    elif trends and all(t["state"] == "collecting" for t in trends.values()):
-        left = max(t.get("left_h", 0) for t in trends.values())
-        out.append(check("Server", "Memory trend", "ok", f"learning how the apps use memory (another {left} hours or so)"))
-    elif trends:
-        out.append(check("Server", "Memory trend", "ok", "no app keeps growing"))
 
     sw_total, sw_used = lv.get("swap_mb"), lv.get("swap_used_mb")
     if sw_total:
@@ -397,12 +392,9 @@ def checks(state, hs, check):
             out.append(check("Server", "Swap", "warn",
                              f"{gb(sw_used)} of {gb(sw_total)} swap has stayed in use all day: the apps need more memory than the VM "
                              "has, and run slower for it. Give the VM more memory, or lower an app's ceiling in ninjarr.env.", more))
-        else:
-            out.append(check("Server", "Swap", "ok", f"{gb(sw_used)} of {gb(sw_total)} in use" if sw_used >= 1 else f"unused ({gb(sw_total)} ready)"))
 
     if rows:
         n24 = sum(r["piles"] for r in day)
-        n7 = sum(r["piles"] for r in rows)
         if n24:
             last = max(r["t"] for r in day if r["piles"])
             names = read_dns(state, now - 86400).most_common(1)
@@ -410,9 +402,13 @@ def checks(state, hs, check):
             out.append(check("Server", "DNS", "warn",
                              f"Docker's DNS had more lookups waiting than it can hold {'once' if n24 == 1 else f'{n24} times'} today "
                              f"(last at {at(last)}){asked}. It often comes with memory running short.", more))
-        else:
-            out.append(check("Server", "DNS", "ok", "no pile-ups today" + (f" ({n7} earlier this week)" if n7 else "")))
     return out
+
+
+def conversion_mb(state):
+    """Emby's conversion files at the last reading, in MB (None before 1.6.0's readings)."""
+    rows = read_system(state, time.time() - 3600)
+    return rows[-1]["conv"] if rows else None
 
 
 def disk_note(state):

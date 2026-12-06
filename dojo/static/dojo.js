@@ -392,7 +392,7 @@ async function pageHome() {
       <section class="hero" ${art ? `style="--art:url('/api/art/${esc(art)}?w=big')"` : ""}>
         <div class="hero-top"><div><p class="verdict ${fails.length ? "fail" : ""}">${verdict}</p><p class="hero-sub">${sub}</p>
           ${now.length ? "" : `<p class="hero-idle"><svg aria-hidden="true"><use href="#i-play"/></svg>Nobody's watching right now</p>`}</div>
-          ${wk.plays || tr.streamed_mb ? `<div class="week">${wk.plays ? `<div><b>${hrs(wk.hours)}</b><span>watched in the last 7 days</span></div><div><b>${wk.plays}</b><span>${wk.plays === 1 ? "time" : "times"} something was played</span></div><div><b>${wk.viewers}</b><span>${wk.viewers === 1 ? "person" : "people"} watched</span></div>` : ""}${tr.streamed_mb ? `<div><b>${gbTxt(tr.streamed_mb)}</b><span>sent to players today${tr.fetched_mb != null ? ` · ${gbTxt(tr.fetched_mb)} downloaded from usenet for it` : ""}</span></div>` : ""}</div>` : ""}</div>
+          ${wk.plays || tr.streamed_mb ? `<div class="week">${wk.plays ? `<div><b>${hrs(wk.hours)}</b><span>watched in the last 7 days</span></div><div><b>${wk.plays}</b><span>${wk.plays === 1 ? "time" : "times"} something was played</span></div><div><b>${wk.viewers}</b><span>${wk.viewers === 1 ? "person" : "people"} watched</span></div>` : ""}${tr.streamed_mb ? `<div><b>${gbTxt(tr.streamed_mb)}</b><span>sent to players today${tr.fetched_mb != null ? ` · ${gbTxt(tr.fetched_mb)} downloaded from usenet today` : ""}</span></div>` : ""}</div>` : ""}</div>
         <div class="chain" role="list" aria-label="The streaming chain">${links.map(l => `
           <div class="link ${l.s}" role="listitem" aria-label="${l.what}: ${l.s}">${l.app
             ? `<a class="step" href="${lanUrl(l.app.port)}" target="_blank" rel="noopener" title="Open ${CHAIN_APP[l.what]}">${node(l)}<div class="what">${l.what}</div></a>`
@@ -803,6 +803,8 @@ async function systemStats() {
   const dk = d.disk.state === "filling" ? (d.disk.to_full_days <= 90 ? `<span class="meh">full in about ${d.disk.to_full_days} days</span>` : `+${gbTxt(d.disk.per_day)} a day`)
     : d.disk.state === "steady" ? "not filling up" : "";
   const wait = N.wait_some, waitCls = wait >= 10 ? "meh" : "";
+  // shown only when apps actually waited: on a VM with memory to spare it's a flat zero, every day
+  const waitShown = (wait || 0) >= 1 || Math.max(0, ...d.series.wait) >= 5;
   const unit = S.swin === "7d" ? "3 hours" : "half hour";
   const chart = (title, cfg, cap) => `<div><h3 class="sub">${title}</h3><div class="panel wchart">${colChart({ labels: d.labels, height: 150, ...cfg })}<p class="cap">${cap}</p></div></div>`;
   const one = (name, k) => [{ name, color: "var(--s1)", values: d.series[k] }];
@@ -814,9 +816,9 @@ async function systemStats() {
     <div class="now">
       <div><b>${N.cpu_pct == null ? "–" : Math.round(N.cpu_pct) + "%"}</b><span>CPU busy right now${N.cores ? ` · ${N.cores} cores` : ""}</span></div>
       <div><b>${gbTxt(used)}</b><span>of ${gbTxt(N.mem_total_mb)} memory in use</span></div>
-      <div><b class="${waitCls}">${wait == null ? "–" : (wait < 0.1 ? "0" : wait.toFixed(1)) + "%"}</b><span>of the last minute apps waited for memory · near 0 is healthy</span></div>
-      ${N.swap_mb ? `<div><b>${gbTxt(N.swap_used_mb)}</b><span>of ${gbTxt(N.swap_mb)} swap in use (memory moved to disk)</span></div>` : ""}
-      ${dpct != null ? `<div><b>${dpct}%</b><span>of the ${gbTxt(N.disk_size_mb)} disk full${dk ? ` · ${dk}` : ""}</span></div>` : ""}
+      ${waitShown ? `<div><b class="${waitCls}">${wait == null ? "–" : (wait < 0.1 ? "0" : wait.toFixed(1)) + "%"}</b><span>of the last minute apps waited for memory · near 0 is healthy</span></div>` : ""}
+      ${N.swap_mb && N.swap_used_mb >= 1 ? `<div><b>${gbTxt(N.swap_used_mb)}</b><span>of ${gbTxt(N.swap_mb)} swap in use (memory moved to disk)</span></div>` : ""}
+      ${dpct != null ? `<div><b>${dpct}%</b><span>of the ${gbTxt(N.disk_size_mb)} disk full${N.conv_mb >= 1024 ? ` · ${gbTxt(N.conv_mb)} of it is Emby converting what's being watched; it clears by itself` : ""}${dk ? ` · ${dk}` : ""}</span></div>` : ""}
     </div>
     <div class="wfacts">
       ${d.net_mb ? `<span>The server received <b>${vol(d.net_mb.in)}</b> and sent <b>${vol(d.net_mb.out)}</b> in the last ${span}</span>` : ""}
@@ -828,7 +830,7 @@ async function systemStats() {
     <div class="wchap"><h2 class="chap">Over ${span}</h2></div>
     <div class="wgrid">
       ${chart("Memory in use", { unit: "", suffix: " GB", series: one("In use", "mem") }, `The highest point in each ${unit}, in GB, out of ${gbTxt(N.mem_total_mb)}.`)}
-      ${chart("Waiting for memory", { suffix: "%", series: one("Waiting", "wait") }, `How much of the time apps were stuck waiting for memory (the worst 5 minutes in each ${unit}). Near 0 is healthy; it climbs when the server runs short, before it freezes.`)}
+      ${waitShown ? chart("Waiting for memory", { suffix: "%", series: one("Waiting", "wait") }, `How much of the time apps were stuck waiting for memory (the worst 5 minutes in each ${unit}). Near 0 is healthy; it climbs when the server runs short, before it freezes.`) : ""}
       ${chart("CPU", { suffix: "%", series: one("CPU", "cpu") }, `How busy the processor was, on average in each ${unit}, all cores together. Emby converting a video shows up here.`)}
       ${chart("Network", { suffix: " GB", grouped: true, series: [{ name: "Received", color: "var(--s1)", values: d.series.in }, { name: "Sent", color: "var(--s2)", values: d.series.out }] },
         `GB in and out of the server in each ${unit}: streams to your players, usenet downloads, everything.`)}
@@ -849,7 +851,7 @@ async function systemStats() {
       <b>Data in · out</b>: what the app received (↓) and sent (↑) in the last ${span}. AIOStreams' ↓ is what it downloaded from usenet, Emby's ↑ what went out to your players.</p>
 
     ${dns.piles_7d ? `<div class="wchap"><h2 class="chap">DNS pile-ups</h2></div>
-    <p class="lead-s">Apps find each other and the internet through name lookups (DNS), which Docker answers. When too many wait at once, they fail until Docker catches up, and apps briefly can't reach each other. It often comes with memory running short: compare with Waiting for memory above.</p>
+    <p class="lead-s">Apps find each other and the internet through name lookups (DNS), which Docker answers. When too many wait at once, they fail until Docker catches up, and apps briefly can't reach each other. It often comes with memory running short.${waitShown ? " Compare with Waiting for memory above." : ""}</p>
     <div class="wgrid"><div class="tablewrap"><table class="ptable"><thead><tr><th>Day</th><th>Pile-ups</th></tr></thead><tbody>
       ${dns.days.map(x => `<tr><td>${esc(x.day)}</td><td class="num">${x.n}</td></tr>`).join("")}</tbody></table></div>
       ${dns.names.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>Name looked up during them</th><th>Used by</th><th>Times</th></tr></thead><tbody>

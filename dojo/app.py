@@ -11,13 +11,11 @@ shows. After that it asks for the ninjarr login.
 import hmac
 import json
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
 import queue
 import re
 import secrets
-import shutil
 import socket
 import ssl
 import threading
@@ -30,23 +28,16 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 import history
 import push
+from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
+                    backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
+                    host_status, list_backups, parallel, setup_mode)
+from health import cutcheck_entries, health_checks, namefix_entries, shared_health, stuck_imports
+from stack import _core, arr_link, compute_stack, is_play, src_link, ts
 import sysstats
 import upstream
-from flask import Flask, Response, abort, g, has_request_context, jsonify, request, send_file, session
+from flask import Flask, Response, abort, jsonify, request, send_file, session
 
-ROOT = Path("/ninjarr")
-ENV_FILE = ROOT / "ninjarr.env"
-STATE = ROOT / ".state"
-JOBS = STATE / "jobs"
-DATA = Path("/data")
-T = 6  # seconds, for calls to the apps
 
-APPS = {
-    "sonarr": "http://sonarr:8989", "radarr": "http://radarr:7878", "prowlarr": "http://prowlarr:9696",
-    "bazarr": "http://bazarr:6767", "emby": "http://emby:8096", "seerr": "http://seerr:5055",
-    "aiostreams": "http://aiostreams:3000", "dispatcharr": "http://dispatcharr:9191",
-}
-SERVICES = ["aiostreams", "prowlarr", "sonarr", "radarr", "bazarr", "emby", "seerr", "dojo", "dispatcharr", "caddy"]
 LANGUAGES = ["German", "French", "Spanish", "Italian", "Dutch", "Portuguese", "Polish", "Swedish", "Danish",
              "Norwegian", "Finnish", "Czech", "Hungarian", "Turkish", "Russian", "Japanese", "Korean",
              "Chinese", "Greek", "English"]
@@ -83,64 +74,6 @@ PAGE = (HERE / "templates" / "index.html").read_text().replace("{{BUILD}}", BUIL
 
 
 # ─────────────────────────────────────────────── ninjarr.env
-ENV_LINE = re.compile(r"^([A-Z0-9_]+)='(.*)'\s*(#.*)?$")
-
-
-# Dojo can't write ninjarr's folder (it's mounted read-only). Settings it changes go to its own
-# folder as proposals; the host merges them into ninjarr.env (lib/core.sh: adopt_dojo_settings),
-# only for the keys below and only with values of the right shape. Until then Dojo reads them on top.
-DOJO_STATE = STATE / "dojo"
-PENDING = DOJO_STATE / "ninjarr.env"
-DOJO_KEYS = {"TZ", "ADMIN_USER", "ADMIN_PASSWORD", "USENET_PROVIDERS", "INDEXERS", "PREFERRED_LANGUAGE", "REQUIRE_LANGUAGE",
-             "LANGUAGE_WAIT_MINUTES", "OPENSUBTITLES_USER", "OPENSUBTITLES_PASS", "IPTV", "IPTV_TYPE", "IPTV_URL", "IPTV_USER",
-             "IPTV_PASS", "IPTV_EPG_URL", "IPTV_MAX_STREAMS", "DISCORD_WEBHOOK", "DOMAIN", "DOJO_HTTPS", "AUTO_REBOOT",
-             "ACME_EMAIL", "BACKUP_KEEP", "BACKUP_SCHEDULE", "DISPATCHARR_API_KEY", "PROXY_SITES"}
-
-
-def env_parse(f):
-    env = {}
-    try:
-        for line in f.read_text().splitlines():
-            m = ENV_LINE.match(line)
-            if m:
-                env[m.group(1)] = m.group(2)
-    except OSError:
-        pass
-    return env
-
-
-def env_read():
-    # read once per request (the guard, the handler and its helpers all ask)
-    if has_request_context() and "env" in g:
-        return dict(g.env)
-    env = env_parse(ENV_FILE)
-    env.update({k: v for k, v in env_parse(PENDING).items() if k in DOJO_KEYS})
-    if has_request_context():
-        g.env = env
-    return dict(env)
-
-
-def env_write(updates):
-    """Proposes new values for the host to take over (see above)."""
-    for k, v in updates.items():
-        if k not in DOJO_KEYS:
-            raise ValueError(f"{k} can't be changed from Dojo")
-        if "'" in str(v) or "\n" in str(v):
-            raise ValueError(f"{k}: single quotes and line breaks can't be stored")
-    pending = env_parse(PENDING)
-    pending.update({k: str(v) for k, v in updates.items()})
-    DOJO_STATE.mkdir(parents=True, exist_ok=True)
-    tmp = DOJO_STATE / ".ninjarr.env.new"
-    tmp.write_text("".join(f"{k}='{v}'\n" for k, v in pending.items()))
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, PENDING)
-    if has_request_context():
-        g.pop("env", None)
-
-
-def setup_mode(env=None):
-    env = env if env is not None else env_read()
-    return env.get("USENET_PROVIDERS", "") in ("", "[]")
 
 
 # ─────────────────────────────────────────────── login
@@ -186,24 +119,6 @@ def api_session():
     env = env_read()
     return jsonify(setup=setup_mode(env), authed=authed(), user=session.get("user"),
                    version=ninjarr_version(), build=BUILD)
-
-
-def host_status():
-    """The VM's update status, written by the host every 5 minutes (bootstrap.sh host-status)."""
-    try:
-        hs = json.loads((STATE / "host.json").read_text())
-    except (OSError, ValueError):
-        return None
-    # Written before the VM last started (the host refreshes it a few seconds after boot): any restart
-    # it asked for has happened, since what asks for one lives in /run, which a restart empties.
-    try:
-        with open("/proc/uptime") as f:          # the VM's, also inside a container
-            booted = time.time() - float(f.read().split()[0])
-        if isinstance(hs, dict) and hs.get("written", booted) < booted:
-            hs.update(reboot_required=False, reboot_packages=[])
-    except (OSError, ValueError, TypeError):
-        pass
-    return hs
 
 
 @app.get("/api/host")
@@ -265,14 +180,42 @@ def api_appicon(name):
     return resp
 
 
+def caddy_addr():
+    """Caddy's address on the stack's network, the one proxy whose X-Forwarded-For Dojo believes."""
+    hit = _caddy_ip.get("v")
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    try:
+        ip = socket.gethostbyname("caddy")
+    except OSError:
+        ip = None
+    _caddy_ip["v"] = (time.time(), ip)
+    return ip
+
+
+_caddy_ip = {}
+LOCK_AFTER, LOCK_MIN = 5, 15     # wrong logins from one device, then minutes it waits
+
+
+def login_client():
+    ip = request.remote_addr or "?"
+    if request.headers.get("X-Forwarded-For") and ip == caddy_addr():
+        ip = request.headers["X-Forwarded-For"].split(",")[0].strip()   # through Caddy: the device's own address
+    return ip
+
+
 @app.post("/api/login")
 def api_login():
-    ip = request.remote_addr or "?"
-    if request.host.startswith("dojo.") and request.headers.get("X-Forwarded-For"):
-        ip = request.headers["X-Forwarded-For"].split(",")[0].strip()   # through Caddy: the device's own address
-    if sum(list(_failures.values())) >= 50:  # someone is guessing: stop until Dojo restarts
-        return jsonify(ok=False, message="Too many wrong attempts. Restart Dojo (docker restart dojo) to try again."), 429
-    if _failures.get(ip, 0) >= 5:
+    ip = login_client()
+    now = time.time()
+    for k in [k for k, f in _failures.items() if now - f["last"] > 86400]:
+        del _failures[k]
+    f = _failures.get(ip)
+    if f and f["until"] > now:
+        left = max(1, round((f["until"] - now) / 60))
+        return jsonify(ok=False, message=f"Too many wrong attempts from this device. Try again in {plural_py(left, 'minute')}."), 429
+    # many devices guessing at once: every attempt waits a little, but nobody is locked out
+    if sum(x["n"] for x in _failures.values() if now - x["last"] < 3600) >= 50:
         time.sleep(3)
     body = request.get_json(silent=True) or {}
     env = env_read()
@@ -291,8 +234,13 @@ def api_login():
             session.permanent = True
             session["user"] = u
     if not ok:
-        _failures[ip] = _failures.get(ip, 0) + 1
+        f = _failures.setdefault(ip, {"n": 0, "last": 0, "until": 0})
+        f["n"] += 1
+        f["last"] = now
         time.sleep(1)
+        if f["n"] % LOCK_AFTER == 0:
+            f["until"] = now + LOCK_MIN * 60
+            return jsonify(ok=False, message=f"That didn't match. Too many wrong attempts from this device: try again in {LOCK_MIN} minutes."), 429
         return jsonify(ok=False, message="That didn't match."), 401
     _failures.pop(ip, None)
     return jsonify(ok=True)
@@ -558,7 +506,6 @@ def api_dispatcharr_connect():
     return jsonify(ok=True, message="Connected. Stats → Watching now shows what's playing through Dispatcharr.")
 
 
-
 @app.post("/api/test/<kind>")
 def api_test(kind):
     b = request.get_json(silent=True) or {}
@@ -805,182 +752,9 @@ def api_settings_save():
 
 
 # ─────────────────────────────────────────────── app access
-def key_for(name, env):
-    if name == "sonarr": return {"X-Api-Key": env.get("SONARR_API_KEY", "")}
-    if name == "radarr": return {"X-Api-Key": env.get("RADARR_API_KEY", "")}
-    if name == "prowlarr": return {"X-Api-Key": env.get("PROWLARR_API_KEY", "")}
-    if name == "emby": return {"X-Emby-Token": env.get("EMBY_API_KEY", "")}
-    if name == "bazarr":
-        return {"X-API-KEY": env.get("BAZARR_API_KEY", "")}        # saved by bootstrap.sh (wire_bazarr)
-    if name == "seerr":
-        f = DATA / "appdata/seerr/settings.json"
-        try:
-            return {"X-Api-Key": json.loads(f.read_text())["main"]["apiKey"]}
-        except (OSError, KeyError, ValueError):
-            return {}
-    return {}
-
-
-def call(name, path, env, method="GET", **kw):
-    return requests.request(method, APPS[name] + path, headers=key_for(name, env), timeout=kw.pop("timeout", T), **kw)
-
-
-def get_json(name, path, env, default=None):
-    try:
-        r = call(name, path, env)
-        return r.json() if r.ok else default
-    except (requests.RequestException, ValueError):
-        return default
-
-
-# Independent calls to the apps run side by side, so a page waits for the slowest call, not for all
-# of them in a row. Only ever used one level deep: a task given to the pool never uses the pool itself.
-_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="fetch")
-
-
-def parallel(jobs):
-    """{key: fn} → {key: fn()}, run at once."""
-    futures = {k: _pool.submit(fn) for k, fn in jobs.items()}
-    return {k: f.result() for k, f in futures.items()}
 
 
 # ─────────────────────────────────────────────── health
-def check(group, label, status, detail="", fix=None):
-    return {"group": group, "label": label, "status": status, "detail": detail, "fix": fix}
-
-
-def release_title(t):
-    """"The.Blacklist.S06.Complete.2019.GERMAN…" → "The Blacklist S06"; a movie → "Some Film (2001)"."""
-    m = re.match(r"(.+?)[ ._-]+(S\d{1,2}(?:E\d{1,3})?)(?=[ ._-]|$)", t, re.I)
-    if m:
-        return f"{re.sub(r'[._]+', ' ', m.group(1)).strip()} {m.group(2).upper()}"
-    m = re.match(r"(.+?)[ ._-]+\(?((?:19|20)\d{2})\)?(?=[ ._-]|$)", t)
-    if m:
-        return f"{re.sub(r'[._]+', ' ', m.group(1)).strip()} ({m.group(2)})"
-    return re.sub(r"[._]+", " ", t).strip()
-
-
-def namefix_entries(days=7):
-    """Imports the host un-stuck because of broken file names (bootstrap.sh host-status, lib/namefix.sh),
-    newest first: {at, app, state (fixed | partly), title, files}."""
-    out, since = [], time.time() - days * 86400
-    try:
-        lines = (STATE / "namefix.tsv").read_text(errors="replace").splitlines()
-    except OSError:
-        return out
-    for ln in lines:
-        p = ln.split("\t")
-        if len(p) == 5 and p[0].isdigit() and int(p[0]) >= since and p[2] in ("fixed", "partly"):
-            out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]),
-                        "files": int(p[4]) if p[4].isdigit() else 0})
-    return sorted(out, key=lambda e: -e["at"])
-
-
-def _state_rows(name):
-    try:
-        return [ln.split() for ln in (STATE / name).read_text(errors="replace").splitlines() if ln.strip()]
-    except OSError:
-        return []
-
-
-STUCK_STATES = ("importPending", "importing", "importBlocked")
-
-
-def stuck_imports(env):
-    """Downloads Sonarr/Radarr finished but haven't imported, with where the host's fix is with each
-    (lib/namefix.sh writes namefix.seen/.pending every 5 minutes), and the ones it fixed this past hour."""
-    seen = {(r[0], r[1]): r for r in _state_rows("namefix.seen") if len(r) >= 3}
-    pend = {(r[0], r[1]): r for r in _state_rows("namefix.pending") if len(r) >= 5}
-    now, out = time.time(), []
-    for app_ in ("sonarr", "radarr"):
-        q = get_json(app_, "/api/v3/queue?pageSize=1000", env, {}) or {}
-        groups = {}
-        for r in q.get("records") or []:
-            if r.get("status") == "completed" and r.get("trackedDownloadState") in STUCK_STATES and r.get("downloadId"):
-                groups.setdefault(r["downloadId"], []).append(r)
-        for did, rs in groups.items():
-            msgs = [m for r in rs for sm in r.get("statusMessages") or [] for m in sm.get("messages") or []]
-            row = {"app": app_, "title": release_title(rs[0].get("title") or "?"), "files": len(rs),
-                   "why": msgs[0] if msgs else "", "age_min": None, "state": "new"}
-            s_, p_ = seen.get((app_, did)), pend.get((app_, did))
-            if s_ and s_[2].isdigit():
-                row["age_min"] = int((now - int(s_[2])) // 60)
-                broken = len(s_) > 3 and s_[3] == "1"
-                row["state"] = "broken" if broken else "names-ok"
-                if broken:
-                    row["fix_in_min"] = max(0, 15 - row["age_min"])
-            if p_:
-                row["state"] = "gaveup" if p_[4] == "gaveup" else "linked"
-                row["linked"] = int(p_[3]) if p_[3].isdigit() else 0
-            out.append(row)
-    for e in namefix_entries(1):
-        if e["at"] > now - 3600 and e["state"] == "fixed":
-            out.append({"app": e["app"], "title": e["title"], "files": e["files"], "state": "fixed",
-                        "ago_min": int((now - e["at"]) // 60)})
-    order = {"gaveup": 0, "names-ok": 1, "broken": 2, "linked": 3, "new": 4, "fixed": 5}
-    return sorted(out, key=lambda r: (order[r["state"]], -(r.get("age_min") or 0)))
-
-
-def namefix_checks():
-    """Shown only when something happened: a stuck import left for a person (2 days), or the ones fixed this week."""
-    es = namefix_entries()
-    left = [e for e in es if e["state"] == "partly" and e["at"] > time.time() - 2 * 86400]
-    if left:
-        e = left[0]
-        port = 8989 if e["app"] == "sonarr" else 7878
-        return [check("Streaming chain", "Broken file names", "warn",
-                      f"{e['title']}: some files have broken names and couldn't be imported for you. "
-                      f"In {e['app'].capitalize()}, use Manual Import on that download, or remove it from the queue with \"Blocklist release\" ticked.",
-                      {"open": port, "path": "/activity/queue", "label": f"Open {e['app'].capitalize()}"})]
-    fixed = [e for e in es if e["state"] == "fixed"]
-    if fixed:
-        n = len(fixed)
-        return [check("Streaming chain", "Broken file names", "ok",
-                      f"{'one stuck import' if n == 1 else f'{n} stuck imports'} fixed this week, latest: {fixed[0]['title']}")]
-    return []
-
-
-def cutcheck_entries(days=7):
-    """Episodes and movies the host found stopping early and had replaced (bootstrap.sh host-status,
-    lib/cutcheck.sh), newest first: {at, app, state (replaced | manual), title, file}."""
-    out, since = [], time.time() - days * 86400
-    try:
-        lines = (STATE / "cutcheck.tsv").read_text(errors="replace").splitlines()
-    except OSError:
-        return out
-    for ln in lines:
-        p = ln.split("\t")
-        if len(p) == 5 and p[0].isdigit() and int(p[0]) >= since and p[2] in ("replaced", "manual"):
-            out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]), "file": p[4]})
-    return sorted(out, key=lambda e: -e["at"])
-
-
-def cutcheck_checks():
-    """Shown only when something happened this week: a file that stops early left for a person, or the ones replaced."""
-    es = cutcheck_entries()
-    left = [e for e in es if e["state"] == "manual"]
-    if left:
-        e = left[0]
-        App = e["app"].capitalize()
-        port = 8989 if e["app"] == "sonarr" else 7878
-        return [check("Streaming chain", "Files that stop early", "warn",
-                      f"{e['title']} stops playing after a few minutes because the copy on usenet is damaged. "
-                      f"ninjarr couldn't replace it for you: in {App}, open it, delete the file and search for another release.",
-                      {"open": port, "path": "/", "label": f"Open {App}"})]
-    done = [e for e in es if e["state"] == "replaced"]
-    if done:
-        n = len(done)
-        return [check("Streaming chain", "Files that stop early", "ok",
-                      f"{'one damaged copy' if n == 1 else f'{n} damaged copies'} replaced this week "
-                      f"(they stopped playing after a few minutes), latest: {done[0]['title']}")]
-    return []
-
-
-HEALTH_TTL = 20   # every open page and the push watcher share one result; a finished job clears it
-
-
-def shared_health(env=None):
-    return cached("health", HEALTH_TTL, lambda: health_checks(env or env_read()))
 
 
 @app.get("/api/system")
@@ -1024,210 +798,6 @@ def _state_lines(name):
 @app.get("/api/health")
 def api_health():
     return jsonify(checks=shared_health())
-
-
-gb = sysstats.gb
-
-
-def memory_check(hs):
-    """The VM's memory, from the host's status file: which apps use the most, and any app that was
-    stopped and restarted for running out of memory (its ceiling, compose/stack.yml) this week."""
-    m = (hs or {}).get("memory")
-    if not m:
-        return check("Server", "Memory", "ok", "")
-    used = m["total_mb"] - m["available_mb"]
-    top = ", ".join(f"{sysstats.nice(a['name'])} {gb(a['mb'])}" for a in sorted(m.get("apps") or [], key=lambda a: -a["mb"])[:3])
-    oom = [o for o in m.get("oom") or [] if o.get("app") in SERVICES and time.time() - o["at"] < 7 * 86400]
-    if oom:
-        last = oom[-1]
-        name = sysstats.nice(last["app"])
-        lim = next((a["limit_mb"] for a in m.get("apps") or [] if a["name"] == last["app"]), None)
-        what = f"hit its memory ceiling ({gb(lim)})" if last.get("ceiling") and lim else "ran out of memory"
-        more = f" ({len(oom)} times this week)" if len(oom) > 1 else ""
-        return check("Server", "Memory", "warn", f"{name} {what} on {datetime.fromtimestamp(last['at']).strftime('%a %d %b, %H:%M')}{more} "
-                     f"and was cut off there; the rest of the VM kept running. If it keeps happening, raise it with "
-                     f"{last['app'].upper()}_MEM in ninjarr.env.")
-    if m["available_mb"] < 0.1 * m["total_mb"]:
-        return check("Server", "Memory", "warn", f"almost full: {gb(used)} of {gb(m['total_mb'])} in use · most: {top}")
-    return check("Server", "Memory", "ok", f"{gb(used)} of {gb(m['total_mb'])} in use · most: {top}")
-
-
-def health_checks(env):
-    out = []
-    restart = lambda s: {"job": f"restart {s}", "label": f"Restart {sysstats.nice(s)}"}
-    rewire = {"job": "wire", "label": "Re-apply settings"}
-
-    status_paths = {"sonarr": "/api/v3/system/status", "radarr": "/api/v3/system/status",
-                    "prowlarr": "/api/v1/system/status", "emby": "/emby/System/Info",
-                    "seerr": "/api/v1/status", "bazarr": "/api/system/status"}
-
-    def aio_answers():
-        try:
-            return requests.get(APPS["aiostreams"] + "/api/v1/sabnzbd/api", timeout=T, params={
-                "mode": "version", "output": "json", "apikey": f"arr:{env.get('ARR_CLIENT_PASSWORD', '')}"}).ok
-        except requests.RequestException:
-            return False
-    got = parallel({**{name: (lambda n=name, p=path: get_json(n, p, env)) for name, path in status_paths.items()},
-                    "aiostreams": aio_answers})
-    up = {"aiostreams": got["aiostreams"]}
-    for name in status_paths:
-        js = got[name]
-        up[name] = js is not None
-        ver = (js or {}).get("version") or (js or {}).get("Version") or ((js or {}).get("data") or {}).get("bazarr_version")
-        out.append(check("Apps", name.capitalize(), "ok" if js is not None else "fail",
-                         f"version {ver}" if ver else ("" if js is not None else "not answering"),
-                         None if js is not None else restart(name)))
-    out.append(check("Apps", "AIOStreams", "ok" if up["aiostreams"] else "fail",
-                     "answers Sonarr and Radarr" if up["aiostreams"] else "not answering",
-                     None if up["aiostreams"] else restart("aiostreams")))
-
-    def arr_checks(name):
-        """Sonarr's or Radarr's part of the chain: its checks, and what it warns about itself."""
-        out = []
-        label = name.capitalize()
-        fs = get_json(name, "/api/v3/filesystem?path=/mnt/aiostreams/usenet/completed/&allowFoldersWithoutTrailingSlashes=true", env)
-        mounted = isinstance(fs, dict) and "directories" in fs
-        out.append(check("Streaming chain", f"{label} sees the AIOStreams library", "ok" if mounted else "fail",
-                         "" if mounted else "new downloads can't reach the library until it's back", None if mounted else restart("aiostreams")))
-        clients = get_json(name, "/api/v3/downloadclient", env, []) or []
-        client = next((c for c in clients if c.get("name") == "AIOStreams"), None)
-        if not client:
-            out.append(check("Streaming chain", f"{label} → AIOStreams", "fail", f"{label} isn't set up to download through AIOStreams", rewire))
-        else:
-            try:
-                r = call(name, "/api/v3/downloadclient/test", env, "POST", json=client, timeout=20)
-                good = r.ok
-            except requests.RequestException:
-                good = False
-            out.append(check("Streaming chain", f"{label} → AIOStreams", "ok" if good else "fail",
-                             f"{label} can download through AIOStreams" if good else f"{label} can't reach AIOStreams to download", None if good else restart("aiostreams")))
-        roots = get_json(name, "/api/v3/rootfolder", env, []) or []
-        good = bool(roots) and all(r.get("accessible") for r in roots)
-        out.append(check("Streaming chain", f"{label} library folder", "ok" if good else "fail",
-                         ", ".join(r.get("path", "") for r in roots) if good else "the folder is missing or can't be opened", None if good else rewire))
-        return out, [h.get("message", "") for h in get_json(name, "/api/v3/health", env, []) or []]
-
-    app_warnings = {}
-    for name, (rows, warnings) in parallel({n: (lambda n=n: arr_checks(n)) for n in ("sonarr", "radarr") if up[n]}).items():
-        out += rows
-        app_warnings[name.capitalize()] = warnings
-
-    out += namefix_checks()
-    out += cutcheck_checks()
-
-    if up["prowlarr"]:
-        idx = get_json("prowlarr", "/api/v1/indexer", env, []) or []
-        st = get_json("prowlarr", "/api/v1/indexerstatus", env, []) or []
-        names = {i["id"]: i.get("name") for i in idx}
-        out.append(check("Search", "Indexers", "ok" if idx else "warn",
-                         f"{len(idx)} in Prowlarr" if idx else "None yet, so nothing can be searched.",
-                         None if idx else {"go": "settings/indexers", "label": "Add an indexer"}))
-        if not idx:   # Sonarr and Radarr say the same four ways; the line above covers it
-            app_warnings = {k: [m for m in v if not m.startswith("No indexers available")] for k, v in app_warnings.items()}
-        for s in st:
-            if s.get("disabledTill"):
-                out.append(check("Search", f"Indexer {names.get(s.get('indexerId'), '?')}", "warn",
-                                 f"Prowlarr paused it after errors, until {s['disabledTill'][:16].replace('T', ' ')}"))
-
-    # what Sonarr/Radarr report themselves: one line per app
-    for label, msgs in app_warnings.items():
-        if msgs:
-            out.append(check("Warnings", f"{label} reports", "warn", msgs[0] + (f" (and {len(msgs) - 1} more)" if len(msgs) > 1 else ""),
-                             {"open": {"Sonarr": 8989, "Radarr": 7878}[label], "path": "/system/status", "label": f"Open {label}"}))
-
-    if up["emby"]:
-        libs = get_json("emby", "/emby/Library/VirtualFolders", env, []) or []
-        out.append(check("Playback", "Emby libraries", "ok" if len(libs) >= 2 else "fail",
-                         ", ".join(l.get("Name", "") for l in libs) or "missing", None if len(libs) >= 2 else rewire))
-    if up["seerr"]:
-        pub = get_json("seerr", "/api/v1/settings/public", env, {}) or {}
-        good = pub.get("initialized") and pub.get("mediaServerType") == 3
-        out.append(check("Playback", "Seerr signed in through Emby", "ok" if good else "fail", "", None if good else rewire))
-    if up["bazarr"]:
-        prov = ((get_json("bazarr", "/api/system/settings", env, {}) or {}).get("general") or {}).get("enabled_providers") or []
-        out.append(check("Playback", "Subtitle providers", "ok" if prov else "warn", ", ".join(prov) or "none", None if prov else rewire))
-
-    if env.get("IPTV") == "yes":
-        try:
-            m3u = requests.get(APPS["dispatcharr"] + "/output/m3u", timeout=T).text
-            n = m3u.count("#EXTINF")
-            out.append(check("Live TV", "Dispatcharr channels", "ok" if n else "warn",
-                             f"{n} channel(s) for Emby" if n else "None yet. Pick the channels you want in Dispatcharr.",
-                             None if n else {"open": 9191, "label": "Open Dispatcharr"}))
-            tuners = (get_json("emby", "/emby/System/Configuration/livetv", env, {}) or {}).get("TunerHosts") or []
-            tuner = any("dispatcharr" in (t.get("Url") or "") for t in tuners)
-            out.append(check("Live TV", "Emby's tuner", "ok" if tuner else "fail", "Emby gets its channels from Dispatcharr" if tuner else "Emby isn't set up to get channels from Dispatcharr",
-                             None if tuner else rewire))
-            if not env.get("DISPATCHARR_API_KEY"):
-                out.append(check("Live TV", "Live TV in Dojo", "warn",
-                                 "Dojo can't see what's playing through Dispatcharr yet.",
-                                 {"go": "settings/livetv", "label": "Connect"}))
-        except requests.RequestException:
-            out.append(check("Live TV", "Dispatcharr", "fail", "not answering", restart("dispatcharr")))
-
-    hs = host_status()
-    if hs is None or not hs.get("auto"):
-        out.append(check("Server", "Security updates", "warn", "Not automatic yet. Updating ninjarr sets them up.",
-                         {"job": "update", "label": "Update"}))
-    elif hs.get("reboot_required"):
-        pk = ", ".join(hs.get("reboot_packages") or [])
-        out.append(check("Server", "Security updates", "warn", "A restart finishes a security update" + (f" ({pk})" if pk else "") + ".",
-                         {"job": "reboot", "label": "Restart now"}))
-    else:
-        out.append(check("Server", "Security updates", "ok", "installed automatically"
-                         + (f", last on {datetime.fromtimestamp(hs['last_update']).strftime('%d %b')}" if hs.get("last_update") else "")))
-
-    gpu = (hs or {}).get("gpu")
-    if gpu:
-        name = {"intel": "Intel", "amd": "AMD"}.get(gpu, gpu)
-        if not hs.get("gpu_ready"):
-            out.append(check("Server", "Hardware transcoding", "warn",
-                             f"The {name} GPU's driver loads after a restart." if hs.get("reboot_required")
-                             else f"An {name} GPU is here, but without a driver. Updating ninjarr installs it.",
-                             {"job": "reboot", "label": "Restart now"} if hs.get("reboot_required") else {"job": "update", "label": "Update"}))
-        elif not hs.get("emby_gpu"):
-            out.append(check("Server", "Hardware transcoding", "warn", f"The {name} GPU is ready, but Emby doesn't have it yet.",
-                             {"job": "apply", "label": "Give it to Emby"}))
-        else:
-            enc = get_json("emby", "/emby/System/Configuration/encoding", env, {}) if up.get("emby") else {}
-            off = (enc or {}).get("HardwareAccelerationMode") == 0
-            out.append(check("Server", "Hardware transcoding", "warn" if off else "ok",
-                             f"Emby has the {name} GPU, but hardware acceleration is off in its Transcoding settings." if off
-                             else f"Emby transcodes on the {name} GPU",
-                             {"open": 8096, "path": "/web/index.html#!/transcoding", "label": "Open Emby"} if off else None))
-    out.append(memory_check(hs))
-    out += sysstats.checks(STATE, hs, check)
-    du = shutil.disk_usage(DATA)
-    pct = round(du.used * 100 / du.total)
-    note, full_in = sysstats.disk_note(STATE)
-    out.append(check("Server", "Disk", "ok" if pct < 90 and (full_in is None or full_in > 14) else "warn",
-                     f"{pct}% full, {du.free // 2**30} GB free" + (f" · {note}" if note else ""),
-                     {"go": "stats/system", "label": "Details"} if full_in is not None and full_in <= 14 else None))
-    backups = list_backups(env)
-    if not backups and backup_path(env) is None:
-        # kept in a folder Dojo can't see (BACKUP_DIR elsewhere): the host notes each one it makes
-        try:
-            m = re.search(r"ninjarr-(\d{8}-\d{6})\.tar\.gz", (STATE / "last-backup").read_text())
-            t = datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").timestamp() if m else None
-        except (OSError, ValueError):
-            t = None
-        if t:
-            backups = [{"mtime": t, "when": datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")}]
-    if not backups:
-        out.append(check("Server", "Backups", "warn", "none yet", {"job": "backup", "label": "Back up now"}))
-    else:
-        age = (time.time() - backups[0]["mtime"]) / 86400
-        out.append(check("Server", "Backups", "ok" if age <= 2 else "warn", f"last one {backups[0]['when']}",
-                         None if age <= 2 else {"job": "backup", "label": "Back up now"}))
-    dr = drive_state(env)
-    if dr is not None:
-        good = dr["ok"] is True and dr["last_ok"] and time.time() - dr["last_ok"] <= 2 * 86400
-        when_ok = datetime.fromtimestamp(dr["last_ok"]).strftime("%Y-%m-%d %H:%M") if dr["last_ok"] else None
-        detail = (f"last copy {when_ok}, {dr['count']} there" if good
-                  else (dr["message"] or "no copy yet") + (f" · last good copy {when_ok}" if when_ok else ""))
-        out.append(check("Server", "Google Drive", "ok" if good else "warn", detail,
-                         None if good else {"go": "system", "label": "Backups"}))
-    return out
 
 
 # ─────────────────────────────────────────────── library actions
@@ -1311,13 +881,6 @@ def api_library(app_name, action):
 
 
 # ─────────────────────────────────────────────── the timeline (Stats → Timeline) and its helpers
-def ts(s):
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except (AttributeError, ValueError):
-        return 0
-
-
 REASONS = {
     "VideoCodecNotSupported": "the device can't decode this video codec",
     "AudioCodecNotSupported": "the device can't decode this audio codec",
@@ -1429,61 +992,6 @@ def api_activity():
 
 
 # ─────────────────────────────────────────────── backups and versions
-BACKUP_NAME = re.compile(r"^ninjarr-\d{8}-\d{6}\.tar\.gz$")
-DRIVE_NAME = re.compile(r"^ninjarr-\d{8}-\d{6}\.tar\.gz(\.gpg)?$")
-
-
-def backup_path(env):
-    host_dir = env.get("BACKUP_DIR") or f"{env.get('NINJARR_DATA', '/opt/ninjarr')}/backups"
-    data = env.get("NINJARR_DATA", "/opt/ninjarr").rstrip("/")
-    if host_dir == data or host_dir.startswith(data + "/"):
-        return DATA / host_dir[len(data):].lstrip("/")
-    return None  # outside the data folder: Dojo can't see it
-
-
-def list_backups(env):
-    d = backup_path(env)
-    if not d or not d.is_dir():
-        return []
-    out = []
-    for f in sorted(d.glob("ninjarr-*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True):
-        if BACKUP_NAME.match(f.name):
-            st = f.stat()
-            out.append({"name": f.name, "size": st.st_size, "mtime": st.st_mtime,
-                        "when": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
-    return out
-
-
-def drive_json():
-    try:
-        d = json.loads((STATE / "drive.json").read_text())
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def drive_files(d):
-    """ninjarr's backups on Google Drive, newest first, as drive.json last saw them."""
-    files = sorted({f for f in d.get("files") or [] if isinstance(f, str) and DRIVE_NAME.match(f)}, reverse=True)
-    out = []
-    for f in files:
-        try:
-            out.append({"name": f, "mtime": datetime.strptime(f[8:23], "%Y%m%d-%H%M%S").timestamp()})
-        except ValueError:
-            continue
-    return out
-
-
-def drive_state(env):
-    """The copies on Google Drive (lib/drive.sh), or None when that's not set up."""
-    if env.get("DRIVE_BACKUP") != "yes":
-        return None
-    d = drive_json()
-    out = drive_files(d)
-    return {"ok": d.get("ok"), "at": d.get("at"), "message": d.get("message") or "",
-            "last_ok": d.get("last_ok"), "folder": d.get("folder") or env.get("DRIVE_FOLDER") or "ninjarr-backups",
-            "count": len(out), "keep": d.get("keep"), "encrypted": env.get("DRIVE_ENCRYPT", "yes") != "no",
-            "has_passphrase": bool(env.get("DRIVE_PASSPHRASE")), "files": out}
 
 
 def drive_auth():
@@ -1746,27 +1254,7 @@ def whats_new(repo, head, tags):
 # joins: request → grab → library → watched, which indexer actually fed the library, whether dead
 # releases got replaced, and whether the library ends up the way the quality rules intend.
 WINDOW_HOURS = {"24h": 24, "7d": 168, "30d": 720}
-_cache = {}
 _aio = {"s": None}
-
-
-_cache_locks, _cache_guard = {}, threading.Lock()
-
-
-def cached(key, ttl, fn):
-    hit = _cache.get(key)
-    if hit and time.time() - hit[0] < ttl:
-        return hit[1]
-    # several pages asking at once: one works it out, the others wait for its answer
-    with _cache_guard:
-        lock = _cache_locks.setdefault(key, threading.Lock())
-    with lock:
-        hit = _cache.get(key)
-        if hit and time.time() - hit[0] < ttl:
-            return hit[1]
-        val = fn()
-        _cache[key] = (time.time(), val)
-        return val
 
 
 def aio_get(path, env):
@@ -1993,6 +1481,10 @@ def emby_log_plays():
         js = get_json("emby", "/emby/Items?Ids=" + ",".join(ids[i:i + 100]) + "&Fields=ProductionYear,RunTimeTicks", env, {}) or {}
         items.update({it["Id"]: it for it in js.get("Items") or []})
     server = (get_json("emby", "/emby/System/Info", env, {}) or {}).get("Id")
+    # Emby makes a channel anew when the channel list is refreshed, so the log's old channel ids are
+    # gone: today's channel names tell such a play apart from a film
+    channels = {history._norm(c.get("Name")) for c in
+                (get_json("emby", "/emby/LiveTv/Channels?Limit=5000", env, {}) or {}).get("Items") or []}
     out = []
     for se, sm, t1 in pairs:
         it = items.get(se["ItemId"]) or {}
@@ -2011,7 +1503,7 @@ def emby_log_plays():
             title_ = f"{it.get('SeriesName')} S{it.get('ParentIndexNumber', 0):02d}E{it.get('IndexNumber', 0):02d} — {it.get('Name')}"
         else:
             title_ = it.get("Name") or sm.group("what")
-        guess = None if it else history.describe_text(sm.group("what"))   # the item is gone from Emby: read the log's text
+        guess = None if it else history.describe_text(sm.group("what"), channels)   # the item is gone from Emby: read the log's text
         if guess:
             kind, live, grp, title_ = guess["kind"], guess["via"] == "livetv", guess["grp"], guess["title"]
         out.append({"id": f"log-{se.get('Id')}", "user": sm.group("user"), "user_id": users.get(sm.group("user").lower()),
@@ -2502,296 +1994,6 @@ def collect_library(env):
             "missing": {"episodes": wanted.get("totalRecords", len(missing_eps)), "episode_titles": missing_eps,
                         "movies": len(missing_movies), "movie_titles": missing_movies[:8]},
             "plays": plays}
-
-def is_play(a):
-    t = (a.get("Type") or "").lower()
-    return "playback" in t and "stop" not in t
-
-
-def pct(n, d):
-    return round(100 * n / d) if d else None
-
-
-def median(xs):
-    xs = sorted(xs)
-    if not xs:
-        return None
-    m = len(xs) // 2
-    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
-
-
-def _core(name):
-    """"example" from "Example.io", "api.example.io" or "Example (Prowlarr)"."""
-    n = re.sub(r"\s*\(prowlarr\)$", "", (name or "").lower().strip())
-    n = re.sub(r"^https?://", "", n).split("/")[0].split(":")[0]
-    labels = [x for x in n.split(".") if x]
-    if len(labels) >= 2 and re.fullmatch(r"[a-z0-9-]+", labels[-1]):
-        n = labels[-2]           # the name in front of the top-level domain
-    return re.sub(r"[^a-z0-9]", "", n)
-
-
-def aio_indexer(name, aio_rows, hosts):
-    """AIOStreams' completeness numbers for a Sonarr/Radarr indexer. AIOStreams names an indexer
-    by the host its NZB came from (e.g. api.example.io), Sonarr/Radarr by the name in Prowlarr,
-    so match through Prowlarr's address for that indexer, else by the name itself."""
-    clean = re.sub(r"\s*\(Prowlarr\)$", "", name or "")
-    keys = {_core(clean)} | {_core(h) for h in hosts.get(clean.lower(), [])}
-    keys.discard("")
-    hit = [a for a in aio_rows if _core(a.get("indexer")) in keys
-           or (a.get("indexer") or "").lower() == clean.lower()]
-    if not hit:
-        return None
-    ok = sum(a.get("ok") or 0 for a in hit)
-    # grabs AIOStreams could check: whole, partly missing, or gone (not ones it couldn't fetch)
-    checked = ok + sum((a.get("degraded") or 0) + (a.get("failedMissing") or 0) for a in hit)
-    return {"ok": ok, "checked": checked, "missing": sum(a.get("failedMissing") or 0 for a in hit)}
-
-
-# Where a number comes from: a page in the app behind it, opened from Dojo (the glue) to dig in.
-APP_PORTS = {"sonarr": (8989, "Sonarr"), "radarr": (7878, "Radarr"), "prowlarr": (9696, "Prowlarr"),
-             "seerr": (5055, "Seerr"), "emby": (8096, "Emby"), "aiostreams": (3000, "AIOStreams"),
-             "dispatcharr": (9191, "Dispatcharr")}
-
-
-def src_link(app_, path=""):
-    port, label = APP_PORTS[app_]
-    return {"port": port, "path": path, "app": label}
-
-
-def arr_link(app_, slug):
-    """A series in Sonarr or a movie in Radarr, by its title slug."""
-    if not slug:
-        return None
-    return src_link(app_, f"/series/{slug}" if app_ == "sonarr" else f"/movie/{slug}")
-
-
-def stuck_link(r, status):
-    """Where to look at a stuck request: Seerr while it waits for approval, else its page in
-    Sonarr/Radarr (by the slug Seerr keeps; Radarr's slug is the TMDB id anyway)."""
-    m = r.get("media") or {}
-    tv = r.get("type") == "tv"
-    if status == 2:
-        return {"port": 5055, "path": f"/{'tv' if tv else 'movie'}/{m.get('tmdbId')}", "app": "Seerr"} if m.get("tmdbId") else None
-    slug = m.get("externalServiceSlug")
-    if tv:
-        if slug:
-            return {"port": 8989, "path": f"/series/{slug}", "app": "Sonarr"}
-        return {"port": 8989, "path": f"/add/new?term=tvdb%3A{m['tvdbId']}", "app": "Sonarr"} if m.get("tvdbId") else None
-    ref = slug or m.get("tmdbId")
-    return {"port": 7878, "path": f"/movie/{ref}", "app": "Radarr"} if ref else None
-
-
-def compute_stack(raw):
-    """Pure arithmetic over collect_stack()'s data, so it can be tested on its own."""
-    now, hours = raw["now"], raw["hours"]
-    start = now - hours * 3600
-    out = {"window": raw["window"]}
-
-    # ── flow: requested → grabbed → in library → watched
-    reqs = [r for r in raw["requests"] if ts(r.get("createdAt")) >= start]
-    def media_key(m, kind):
-        return (kind, str(m.get("tmdbId") or m.get("tvdbId") or ""))
-    req_keys = {media_key(r.get("media") or {}, r.get("type")) for r in reqs}
-    events = [("sonarr", h) for h in raw["sonarr_history"]] + [("radarr", h) for h in raw["radarr_history"]]
-    grabs = [(a, h) for a, h in events if h.get("eventType") == "grabbed"]
-    imports = [(a, h) for a, h in events if h.get("eventType") in ("downloadFolderImported", "episodeFileImported", "movieFileImported")]
-    failed = [(a, h) for a, h in events if h.get("eventType") in ("downloadFailed", "importFailed")]
-
-    tmdb_played = set()
-    items = {i.get("Id"): i for i in raw["played_items"]}
-    plays = [a for a in raw["activity"] if is_play(a)]
-    for a in plays:
-        it = items.get(a.get("ItemId")) or {}
-        series = items.get(it.get("SeriesId")) or {}
-        prov = (series or it).get("ProviderIds") or {}
-        kind = "tv" if it.get("SeriesId") else "movie"
-        if prov.get("Tmdb"):
-            tmdb_played.add((kind, str(prov["Tmdb"])))
-        if prov.get("Tvdb"):
-            tmdb_played.add((kind, str(prov["Tvdb"])))
-    watched_requests = sum(1 for k in req_keys if k in tmdb_played)
-    available = [r for r in reqs if (r.get("media") or {}).get("status") in (4, 5)]
-
-    to_play = []
-    for r in available:
-        added = ts((r.get("media") or {}).get("mediaAddedAt"))
-        created = ts(r.get("createdAt"))
-        if added and created and added >= created:
-            to_play.append((added - created) / 60)
-    stuck = []
-    for r in reqs:
-        st = (r.get("media") or {}).get("status")
-        age_h = (now - ts(r.get("createdAt"))) / 3600
-        if st in (2, 3) and age_h >= 2:
-            stuck.append({"title": r.get("_title") or "?", "age_h": round(age_h), "by": (r.get("requestedBy") or {}).get("displayName", ""),
-                          "status": "waiting for approval" if st == 2 else "no release found yet",
-                          "link": stuck_link(r, st)})
-    stuck.sort(key=lambda x: -x["age_h"])
-    out["flow"] = {
-        "requested": len(reqs), "available": len(available), "watched": watched_requests,
-        "grabs": len(grabs), "imports": len(imports), "failed": len(failed),
-        "minutes_to_play_median": round(median(to_play)) if to_play else None,
-        "minutes_to_play_worst": round(max(to_play)) if to_play else None,
-        "stuck": stuck[:8],
-    }
-
-    # ── indexers: what each one actually got into the library
-    by_dl = {}
-    for a, h in grabs:
-        if h.get("downloadId"):
-            by_dl[h["downloadId"]] = (h.get("data") or {}).get("indexer") or "unknown"
-    rows = {}
-    def row(name):
-        return rows.setdefault(name, {"indexer": name, "grabs": 0, "imported": 0, "failed": 0})
-    for a, h in grabs:
-        row((h.get("data") or {}).get("indexer") or "unknown")["grabs"] += 1
-    for a, h in imports:
-        if h.get("downloadId") in by_dl:
-            row(by_dl[h["downloadId"]])["imported"] += 1
-    for a, h in failed:
-        if h.get("downloadId") in by_dl:
-            row(by_dl[h["downloadId"]])["failed"] += 1
-    # completeness per indexer: AIOStreams' nightly verdict on the releases grabbed in this window.
-    # Sonarr/Radarr usually upload the NZB itself (AIOStreams then only knows "local-nzb://…"), so
-    # the reliable link is the download id: the grab in Sonarr/Radarr's history names the indexer,
-    # AIOStreams' library entry with that id has the verdict. A link that names it is the fallback.
-    by_ix = {}
-    def tally(ix, status):
-        if ix and status in ("available", "degraded", "failed"):
-            c = by_ix.setdefault(ix, {"ok": 0, "checked": 0, "missing": 0})
-            c["checked"] += 1
-            c["ok"] += status == "available"
-            c["missing"] += status == "failed"
-    # match by download id, else by release name (the grab's title is the NZB's name in AIOStreams)
-    rel = lambda x: re.sub(r"[^a-z0-9]", "", re.sub(r"\.nzb$", "", (x or "").lower()))
-    aio_by_nzo = {g["nzo"]: g for g in raw.get("aio_grabs") or [] if g.get("nzo")}
-    aio_by_name = {rel(g.get("name")): g for g in raw.get("aio_grabs") or [] if g.get("name")}
-    used = set()
-    for a, h in grabs:
-        ix = re.sub(r"\s*\(Prowlarr\)$", "", (h.get("data") or {}).get("indexer") or "").lower()
-        g = aio_by_nzo.get(h.get("downloadId")) or aio_by_name.get(rel(h.get("sourceTitle")))
-        if ix and g and id(g) not in used:
-            tally(ix, g["status"])
-            used.add(id(g))
-    for g in raw.get("aio_grabs") or []:
-        if id(g) not in used and g["indexer"] and g["added"] >= start:
-            tally(g["indexer"], g["status"])
-    for r_ in rows.values():
-        a_ = by_ix.get(re.sub(r"\s*\(Prowlarr\)$", "", r_["indexer"]).lower()) \
-            or aio_indexer(r_["indexer"], (raw["aio_stats"] or {}).get("indexers") or [], raw.get("indexer_hosts") or {})
-        r_["complete_pct"] = round(100 * a_["ok"] / a_["checked"]) if a_ and a_["checked"] else None
-        r_["dead_on_arrival"] = a_["missing"] if a_ else None
-        r_["landed_pct"] = pct(r_["imported"], r_["grabs"])
-    out["indexers"] = sorted(rows.values(), key=lambda r: -r["grabs"])
-    out["indexer_check"] = {"aio": None if raw.get("aio_grabs") is None else len(raw["aio_grabs"]), "matched": len(used)}
-
-    # ── self-healing: releases that failed, and whether the same episode/movie came back
-    healed, lost = 0, []
-    for a, h in failed:
-        key = ("ep", h.get("episodeId")) if a == "sonarr" else ("mv", h.get("movieId"))
-        t_fail = ts(h.get("date"))
-        back = any((("ep", i.get("episodeId")) if a2 == "sonarr" else ("mv", i.get("movieId"))) == key and ts(i.get("date")) > t_fail
-                   for a2, i in imports)
-        if back:
-            healed += 1
-        else:
-            if a == "sonarr":
-                ep = h.get("episode") or {}
-                title = f"{(h.get('series') or {}).get('title', '?')} S{ep.get('seasonNumber', 0):02d}E{ep.get('episodeNumber', 0):02d}"
-                slug = (h.get("series") or {}).get("titleSlug")
-            else:
-                title = (h.get("movie") or {}).get("title", "?")
-                slug = (h.get("movie") or {}).get("titleSlug")
-            lost.append((title, a, slug))
-    waiting = sorted(set(lost))
-    out["healing"] = {"failed": len(failed), "replaced": healed, "waiting_count": len(waiting),
-                      "waiting": [{"title": t, "link": arr_link(a, sl)} for t, a, sl in waiting[:8]]}
-
-    # ── library: what it holds, whether it plays, what's missing, language, picture, upgrades
-    lib = raw["library"]
-    files = lib["files"]
-    n = len(files)
-    lang_name = raw.get("language") or ""
-    in_lang = [f for f in files if f.get("in_lang")]
-    other = Counter((f["title"], f["app"]) for f in files if not f.get("in_lang"))
-    first_ep, slugs = {}, {}
-    for f in files:
-        slugs.setdefault((f["title"], f["app"]), f.get("slug"))
-        if not f.get("in_lang") and f["app"] == "sonarr":
-            first_ep.setdefault(f["title"], f.get("ep") or "")
-
-    def lang_title(key, c):
-        title, app_ = key
-        link = arr_link(app_, slugs.get(key))
-        if app_ != "sonarr":
-            return {"title": title, "n": 1, "link": link}
-        if c == 1:
-            return {"title": f"{title} {first_ep.get(title, '')}".strip(), "n": 1, "link": link}
-        return {"title": title, "n": c, "unit": "episode", "link": link}
-    by_audio = sum(1 for f in files if f.get("lang_by") == "audio")
-    res = Counter()
-    for f in files:
-        r = f.get("resolution") or 0
-        res["2160p" if r >= 2160 else "1080p" if r >= 1080 else "720p" if r >= 720 else "lower"] += 1
-    hdr = sum(1 for f in files if f.get("range"))
-    # files many TVs can't play as they are: Emby converts them, and HDR comes out washed out
-    hard = []
-    for f in files:
-        why = "AV1" if f.get("codec") == "AV1" else "Dolby Vision without HDR" if f.get("range") == "DV" else None
-        if why:
-            hard.append((f, why))
-    hard_groups = {"AV1": {}, "DV": {}}
-    for f, why in hard:
-        g = hard_groups["AV1" if why == "AV1" else "DV"].setdefault(
-            (f["title"], f["app"]), {"title": f["title"], "app": f["app"], "n": 0, "link": arr_link(f["app"], f.get("slug"))})
-        g["n"] += 1
-
-    def hard_titles(groups):
-        return [{"title": g["title"], "n": g["n"], "unit": "episode" if g["app"] == "sonarr" else None, "link": g["link"]}
-                for g in sorted(groups.values(), key=lambda g: -g["n"])[:5]]
-    below = sum(1 for f in files if f["cutoff"] and f["score"] < f["cutoff"])
-    upgraded = sum(1 for h in raw["sonarr_history"] + raw["radarr_history"]
-                   if h.get("eventType") in ("episodeFileDeleted", "movieFileDeleted") and (h.get("data") or {}).get("reason") == "Upgrade")
-    miss = lib["missing"]
-    plays = None
-    if lib["plays"]:
-        bad = [f for f in files if f.get("usenet")]
-        groups = {}
-        for f in bad:
-            g = groups.setdefault((f["title"], f["app"]), {"title": f["title"], "app": f["app"], "link": arr_link(f["app"], f.get("slug")),
-                                                         "eps": [], "dead": 0, "degraded": 0})
-            g["dead" if f["usenet"] == "failed" else "degraded"] += 1
-            if f.get("ep"):
-                g["eps"].append(f["ep"])
-        items = []
-        for g in sorted(groups.values(), key=lambda g: -(g["dead"] * 1000 + g["degraded"])):
-            label = g["title"]
-            if g["app"] == "sonarr":
-                eps = sorted(set(g["eps"]))
-                label += f" {eps[0]}" if len(eps) == 1 else f" ({len(eps)} episodes)"
-            items.append({"title": label, "link": g["link"], "dead": g["dead"] > 0})
-        plays = {"files": n, "unused": lib["plays"]["unused"], "degraded": sum(1 for f in bad if f["usenet"] == "degraded"),
-                 "dead": sum(1 for f in bad if f["usenet"] == "failed"), "items": items[:8], "more": max(0, len(items) - 8)}
-    out["library"] = {
-        "files": n, "series": lib["series"], "episodes": sum(1 for f in files if f["app"] == "sonarr"), "movies": lib["movies"],
-        "plays": plays,
-        "missing": {"episodes": miss["episodes"], "movies": miss["movies"],
-                    "titles": [{"title": t, "n": c, "unit": "episode", "link": arr_link("sonarr", sl)}
-                               for (t, sl), c in Counter(map(tuple, miss["episode_titles"])).most_common(6)]
-                              + [{"title": t, "n": 1, "link": arr_link("radarr", sl)} for t, sl in miss["movie_titles"][:4]]},
-        "language": {"name": lang_name, "pct": pct(len(in_lang), n), "other": n - len(in_lang),
-                     "by_audio": by_audio,
-                     "titles": [lang_title(k, c) for k, c in other.most_common(6)]} if lang_name else None,
-        "picture": {"2160p": res["2160p"], "1080p": res["1080p"], "720p": res["720p"], "lower": res["lower"], "hdr": hdr,
-                    "av1": sum(1 for _, w in hard if w == "AV1"), "dv_only": sum(1 for _, w in hard if w != "AV1"),
-                    # whether AV1 is actually a problem here: what the household's players did with it lately
-                    "av1_players": history.codec_players("AV1", time.time() - 30 * 86400) if any(w == "AV1" for _, w in hard) else None,
-                    "av1_titles": hard_titles(hard_groups["AV1"]), "dv_titles": hard_titles(hard_groups["DV"])},
-        "upgrades": {"done": upgraded, "waiting": below},
-    }
-
-    out["livetv"] = raw.get("livetv")        # Library notes when live TV isn't reachable
-    return out
 
 
 def now_block(sessions, aio_stats, livetv):
