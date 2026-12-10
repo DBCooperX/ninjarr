@@ -183,7 +183,7 @@ async function watchJobs() {
   pill.hidden = !live;
   if (live) { S.lastJob = live.id; $("#jobpilltext").textContent = jobLabel(live.cmd) + "…"; }
 }
-const jobLabel = c => ({ apply: "Applying settings", reboot: "Restarting the server", wire: "Re-applying settings", update: "Updating", backup: "Backing up", doctor: "Running the full check", "fix-imports": "Fixing stuck imports", "drive-finish": "Connecting Google Drive", "restore-drive": "Restoring from Google Drive" })[c.split(" ")[0]]
+const jobLabel = c => ({ apply: "Applying settings", reboot: "Restarting the server", wire: "Re-applying settings", update: "Updating", backup: "Backing up", doctor: "Running the full check", "fix-imports": "Fixing stuck imports", "check-library": "Checking the whole library", "drive-finish": "Connecting Google Drive", "restore-drive": "Restoring from Google Drive" })[c.split(" ")[0]]
   || (c.startsWith("restart") ? `Restarting ${c.split(" ")[1]}` : c.startsWith("restore") ? "Restoring"
     : c.startsWith("try-version") ? `Trying ${APPNAME[c.split(" ")[1]] || c.split(" ")[1]} ${c.split(" ")[2]}`
     : c.startsWith("revert-version") ? `Going back to the previous ${APPNAME[c.split(" ")[1]] || c.split(" ")[1]}` : c);
@@ -529,6 +529,7 @@ async function pageStats() {
     el.innerHTML = head() + html; bindHead();
     el.querySelectorAll("[data-tlf]").forEach(b => b.onclick = () => { S.tlf = b.dataset.tlf; load(); });
     if (S.stab === "system" || S.stab === "files") bindCharts(el);
+    if (S.stab === "files") el.querySelectorAll("[data-job]").forEach(b => b.onclick = () => runJob(b.dataset.job));
     else if (S.stab !== "timeline") bindWatching(el, load);
   };
   await load();
@@ -865,7 +866,9 @@ async function systemStats() {
 async function fileStats() {
   const d = await api("/api/filecheck").catch(() => null);
   if (!d) return null;
-  const lead = `<p class="lead-s">Some copies on usenet are damaged: they play for a few minutes, then jump to the end. In the background, ninjarr reads a little at the start, middle and end of every episode and movie to find them. A copy that stops early is blocklisted in Sonarr or Radarr, which then gets another one.</p>`;
+  const intro = `<p class="lead-s">Some copies on usenet are damaged: parts are missing, so they skip, stop or jump to the end. Two checks look for them. A damaged copy is blocklisted in Sonarr or Radarr, which then gets another one.</p>`
+    + aioCheck(d.aio) + `<div class="wchap"><h2 class="chap">Quick read of every file</h2></div>`;
+  const lead = intro + `<p class="lead-s">In the background, ninjarr reads a little at the start, middle and end of every episode and movie. A file that ends early or has a gap there is replaced. This finds damage as it plays; the check above finds damage anywhere in a release.</p>`;
   const m = d.summary;
   if (!m) return lead + `<div class="empty"><h3 class="sub">No check yet</h3><p>The first files are checked within 5 minutes of an update.</p></div>`;
   const lib = m.library, done = Math.min(m.checked, lib), pct = lib ? Math.round(100 * done / lib) : 100;
@@ -911,6 +914,34 @@ async function fileStats() {
     ${rows.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>Release</th><th>Files</th><th>What happened</th></tr></thead><tbody>
       ${rows.map(e => `<tr><td class="muted">${esc(when(e.at))}</td><td>${esc(e.title)}</td><td class="muted small" title="${esc(e.files.join("\n"))}">${e.files.length === 1 ? esc(e.files[0]) : plural(e.files.length, "file")}</td><td>${what(e)}</td></tr>`).join("")}</tbody></table></div>`
       : `<p class="lead-s">Nothing in the last 30 days.</p>`}`;
+}
+
+// Stats → Files, top: AIOStreams asks the providers for every part of every release (lib/libcheck.sh)
+function aioCheck(a) {
+  const button = `<div class="task"><div><h3>Check whole library</h3><p>Every release is checked again: AIOStreams asks for every part of all of them in the night hours${a && a.window ? ` (${esc(a.window)})` : ""}, so evening streams aren't slowed down, and the quick read below looks at every file again, starting within 5 minutes.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
+  const head = `<div class="wchap"><h2 class="chap">Every part of every release</h2></div>`;
+  if (!a) return head + `<p class="lead-s">AIOStreams checks each release Sonarr and Radarr took from it: new ones often, older ones once a month. The numbers show up here within 5 minutes of AIOStreams' first check.</p>` + button;
+  const rep = a.repairs, done = rep.filter(r => r.state === "done").length, busy = rep.filter(r => ["pending", "blocklisted", "searched"].includes(r.state)).length;
+  const stuck = rep.filter(r => r.state === "failed").length;
+  const pct = a.releases ? Math.round(100 * Math.min(a.checked, a.releases) / a.releases) : 100;
+  const sweep = a.asked && a.at - a.asked < 14 * 86400;
+  const status = r => r.state === "done" ? "Replaced" : r.state === "failed" ? `<span class="meh" title="In Sonarr or Radarr, search for it again">Couldn't be replaced${r.error ? `: ${esc(r.error)}` : ""}</span>`
+    : "Blocklisted; Sonarr or Radarr looks for another copy";
+  return head + `<p class="lead-s">AIOStreams asks your providers for every part of each release Sonarr and Radarr took from it, in the night hours (${esc(a.window || "02:00-08:00")}): new releases often, ones older than a month once a month. A release with parts missing is replaced.</p>
+    <div class="now">
+      <div><b>${pct}%</b><span>of ${plural(a.releases, "release")} fully checked since ${esc(when(a.since))}</span></div>
+      <div><b>${a.last_night}</b><span>checked in the last 24 hours${a.last_check ? ` · last one ${esc(when(a.last_check))}` : ""}</span></div>
+      <div><b>${a.due}</b><span>due for the next night hours</span></div>
+      <div><b>${done + busy}</b><span>damaged ${done + busy === 1 ? "release" : "releases"} found in 30 days${busy ? ` · ${busy} being replaced` : ""}</span></div>
+      ${stuck ? `<div><b class="meh">${stuck}</b><span>couldn't be replaced: search for ${stuck === 1 ? "it" : "them"} again in Sonarr or Radarr (list below)</span></div>` : ""}
+    </div>
+    <div class="wfacts">
+      ${sweep ? `<span>"Check whole library" ${esc(when(a.asked))}: ${a.swept} of ${plural(a.releases, "release")} done${a.swept < a.releases ? ", the rest in the next night hours" : ""}</span>` : ""}
+      ${a.degraded ? `<span>${plural(a.degraded, "release")} still ${a.degraded === 1 ? "has" : "have"} a few parts missing (they play, skipping a few seconds) until the replacement is in</span>` : ""}
+    </div>
+    ${button}
+    ${rep.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>Release</th><th>Why</th><th>What happened</th></tr></thead><tbody>
+      ${rep.map(r => `<tr><td class="muted">${r.at ? esc(when(r.at)) : "–"}</td><td>${esc(r.name)}</td><td class="muted">${r.reason === "failed" ? "Gone from usenet" : "Parts missing"}</td><td>${status(r)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
 }
 
 async function watchStats() {

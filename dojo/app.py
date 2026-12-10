@@ -31,7 +31,7 @@ import push
 from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
                     backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
                     host_status, list_backups, parallel, setup_mode)
-from health import cutcheck_entries, health_checks, namefix_entries, shared_health, stuck_imports
+from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports
 from stack import _core, arr_link, compute_stack, is_play, src_link, ts
 import sysstats
 import upstream
@@ -253,7 +253,7 @@ def api_logout():
 
 
 # ─────────────────────────────────────────────── jobs (run on the host)
-ALLOWED_JOBS = {"apply", "wire", "update", "backup", "doctor", "reboot", "settings", "fix-imports",
+ALLOWED_JOBS = {"apply", "wire", "update", "backup", "doctor", "reboot", "settings", "fix-imports", "check-library",
                 "drive-connect", "drive-finish", "drive-off"}
 
 
@@ -782,6 +782,7 @@ def api_filecheck():
     today = date.today()
     span = [today - timedelta(days=i) for i in range(29, -1, -1)]
     return jsonify(summary=summary, waiting=sorted(waiting, key=lambda w: w["since"]),
+                   aio=library_check(),
                    events=cutcheck_entries(30),
                    labels=[f"{d.day} {d.strftime('%b')}" for d in span],
                    checked=[days.get(d.isoformat(), (0, 0))[0] for d in span],

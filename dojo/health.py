@@ -1,6 +1,7 @@
 """Home's health checks: every app answering, the streaming chain joined up end to end (Seerr →
 Prowlarr → Sonarr/Radarr → AIOStreams → Emby), and the server underneath. Each check is a row
 from common.check(); a failing one carries the job or link that fixes it."""
+import json
 import re
 import shutil
 import time
@@ -118,6 +119,31 @@ def cutcheck_entries(days=7):
         if len(p) == 5 and p[0].isdigit() and int(p[0]) >= since and p[2] in ("replaced", "manual"):
             out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]), "file": p[4]})
     return sorted(out, key=lambda e: -e["at"])
+
+
+def library_check():
+    """AIOStreams' own check of every part of every release (lib/libcheck.sh), times in seconds;
+    None until the host has read it once."""
+    try:
+        d = json.loads((STATE / "libcheck.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("releases"), int):
+        return None
+    sec = lambda v: int(v) // 1000 if isinstance(v, (int, float)) and v > 0 else None
+    out = {k: d.get(k) if isinstance(d.get(k), int) else 0
+           for k in ("releases", "checked", "swept", "due", "last_night", "degraded")}
+    out.update(at=sec(d.get("at")), since=sec(d.get("since")), asked=sec(d.get("asked")),
+               last_check=sec(d.get("last_check")), window=str(d.get("window") or ""))
+    repairs = []
+    for r in d.get("repairs") or []:
+        if not isinstance(r, dict) or r.get("state") not in ("pending", "blocklisted", "searched", "done", "failed"):
+            continue
+        repairs.append({"name": str(r.get("name") or "")[:300], "state": r["state"],
+                        "reason": "failed" if r.get("reason") == "failed" else "degraded",
+                        "at": sec(r.get("at")), "error": str(r.get("error") or "")[:300]})
+    out["repairs"] = repairs
+    return out
 
 
 def cutcheck_checks():

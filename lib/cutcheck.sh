@@ -6,9 +6,11 @@
 # shows its full size. Emby plays the first minutes, reaches that early end and jumps to the end of
 # the episode. Sonarr and Radarr never hear of it, so the broken copy stays. From the host-status
 # timer (every 5 minutes) a few library files at a time get a quick read at the start, the middle
-# and the end (3 MB each). A file that stops early, on two looks at least 10 minutes apart, is
-# replaced: its release is marked failed in Sonarr/Radarr (which blocklists it), the file leaves
-# the library and a search for another release starts. Every file is looked at again after 30 days.
+# and the end (1 MB each). AIOStreams' newer engine serves a gap as zeros instead of ending the
+# file, so a read that's mostly zeros counts too. A file that stops early, on two looks at least
+# 10 minutes apart, is replaced: its release is marked failed in Sonarr/Radarr (which blocklists
+# it), the file leaves the library and a search for another release starts. Every file is looked
+# at again after 30 days, or right after "Check whole library" (lib/libcheck.sh).
 #
 # .state/cutcheck.checked  at<TAB>ok|unreadable|replaced|manual<TAB>path<TAB>target
 #                          (library links looked at, with where each pointed: a link that points
@@ -36,19 +38,28 @@ cut_target() {
   printf '%s' "$NINJARR_DATA/stream/${t#/mnt/}"
 }
 
-# cut_probe FILE — 0 plays to the end, 1 stops early, 2 can't tell now (AIOStreams busy or away)
+# cut_probe FILE — 0 plays to the end, 1 stops early or has a gap, 2 can't tell now (AIOStreams busy
+# or away). A gap: AIOStreams' newer engine serves the parts it couldn't get as zeros instead of
+# ending the file. Video is packed data, with hardly a zero byte in a row: a read that's half zeros
+# or more landed in a gap.
 cut_probe() {
-  local f=$1 s mb o n
+  local f=$1 s mb o n z buf
   s=$(stat -Lc %s "$f" 2>/dev/null) || return 2
   mb=$((s / 1048576))
   (( mb >= 8 )) || return 0
+  buf=$(mktemp) || return 2
   for o in 0 $((mb / 2)) $((mb - 2)); do
-    n=$(set -o pipefail; timeout 60 dd if="$f" bs=1M skip="$o" count=1 status=none 2>/dev/null | wc -c) || return 2
+    if ! timeout 60 dd if="$f" of="$buf" bs=1M skip="$o" count=1 status=none 2>/dev/null; then rm -f "$buf"; return 2; fi
+    n=$(stat -c %s "$buf")
     if (( n == 0 )); then
+      rm -f "$buf"
       (( o == 0 )) && return 2          # not even the start: AIOStreams trouble, not this file
       return 1
     fi
+    z=$(tr -cd '\0' <"$buf" | wc -c)
+    if (( n >= 65536 && z * 2 >= n )); then rm -f "$buf"; return 1; fi
   done
+  rm -f "$buf"
   return 0
 }
 
@@ -146,6 +157,15 @@ cut_suspects() {
   printf '%s' "$done_" >>"$chk"
 }
 
+# cut_since NOW — looks older than this count as not looked at: 30 days, or since the last
+# "Check whole library" (lib/libcheck.sh), whichever is later
+cut_since() {
+  local c=$(( $1 - ${CUTCHECK_SKIP:-$CUTCHECK_AGAIN} )) asked
+  asked=$(cat "$ROOT/.state/libcheck.asked" 2>/dev/null || echo 0)
+  [[ "$asked" =~ ^[0-9]+$ ]] && (( asked > c && asked <= $1 )) && c=$asked
+  printf '%s' "$c"
+}
+
 # cut_scan — looks at library files not looked at for 30 days, newest first
 cut_scan() {
   local chk="$ROOT/.state/cutcheck.checked" sus="$ROOT/.state/cutcheck.suspect" now start link f r
@@ -166,7 +186,7 @@ cut_scan() {
     esac
   done 3< <(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l -printf '%T@\t%p\t%l\n' 2>/dev/null \
              | sort -rn | cut -f2- \
-             | awk -F'\t' -v c="$((now - ${CUTCHECK_SKIP:-$CUTCHECK_AGAIN}))" -v d="$((now - ${CUTCHECK_SKIP:-86400}))" -v ck="$chk" -v sk="$sus" '
+             | awk -F'\t' -v c="$(cut_since "$now")" -v d="$((now - ${CUTCHECK_SKIP:-86400}))" -v ck="$chk" -v sk="$sus" '
                  FILENAME == ck { if (($2 != "unreadable" && $1 >= c) || ($2 == "unreadable" && $1 >= d)) seen[$3 "\t" $4] = 1; next }
                  FILENAME == sk { sus[$2] = 1; next }
                  !($0 in seen) && !($1 in sus)' "$chk" "$sus" -)
@@ -206,9 +226,9 @@ cut_summary() {
   now=$(date +%s)
   total=$(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null \
             | grep -Eic '\.(mkv|mp4|m4v|avi|ts|m2ts|wmv|mov)$' || true)
-  # looked at and fine, as each link points now
+  # looked at and fine, as each link points now (since the last "Check whole library", if that's later)
   ok=$(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l -printf '%p\t%l\n' 2>/dev/null \
-         | awk -F'\t' -v ck="$chk" 'FILENAME == ck { if ($2 != "unreadable") good[$3 "\t" $4] = 1; next } ($0 in good)' "$chk" - | wc -l)
+         | awk -F'\t' -v ck="$chk" -v c="$(CUTCHECK_SKIP="" cut_since "$now")" 'FILENAME == ck { if ($2 != "unreadable" && $1 >= c) good[$3 "\t" $4] = 1; next } ($0 in good)' "$chk" - | wc -l)
   bad=$(awk -F'\t' -v d="$((now - 86400))" '$2 == "unreadable" && $1 >= d' "$chk" 2>/dev/null | wc -l)
   waiting=$(grep -c . "$sus" 2>/dev/null || true)
   brake_at=$(jq -r '.brake_at // 0' "$f" 2>/dev/null || echo 0)
@@ -237,7 +257,7 @@ check_files() {
   [[ -d "$NINJARR_DATA/stream/aiostreams/usenet" ]] || die "AIOStreams' library isn't mounted — is AIOStreams running?"
   mkdir -p "$ROOT/.state"
   [[ "${1:-}" == --list ]] && CUT_DRYRUN=1
-  info "reading 3 MB at the start, middle and end of every library file — this takes a while"
+  info "reading 1 MB at the start, middle and end of every library file — this takes a while"
   CUT_SAY=1 CUTCHECK_PER_RUN=1000000 CUTCHECK_SECONDS=1000000 CUTCHECK_SKIP=0 cut_scan
   if [[ -n "${CUT_DRYRUN:-}" ]]; then ok "done — nothing was changed"; return 0; fi
   CUT_SAY=1 CUTCHECK_CONFIRM=0 cut_suspects

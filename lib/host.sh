@@ -228,8 +228,11 @@ write_aiostreams_env() {
     printf "ARR_QUEUE_CLEANUP_ENABLED='true'\n"
     # usenet engine
     printf "USENET_PROVIDERS='%s'\n" "$USENET_PROVIDERS"
+    # every night (lib/libcheck.sh): every part of each release that's due asked for again, so one
+    # that lost parts since its import is replaced before anyone presses play
     printf "USENET_RECHECK_SCOPE='sabnzbd'\n"
-    printf "USENET_RECHECK_WINDOW='02:00-08:00'\n"
+    printf "USENET_RECHECK_DEPTH='full'\n"
+    printf "USENET_RECHECK_WINDOW='%s'\n" "$LIBCHECK_WINDOW"
     # check every part of a release in the background, so damage is known before anyone presses
     # play, and tell Sonarr/Radarr "still downloading" until that check is done (up to 5 min; a
     # release found damaged later is still replaced through them)
