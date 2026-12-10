@@ -6,7 +6,8 @@
 # shows its full size. Emby plays the first minutes, reaches that early end and jumps to the end of
 # the episode. Sonarr and Radarr never hear of it, so the broken copy stays. From the host-status
 # timer (every 5 minutes) a few library files at a time get a quick read at the start, the middle
-# and the end (1 MB each). AIOStreams' newer engine serves a gap as zeros instead of ending the
+# and the end (1 MB each; an MKV's end is taken from its header, as AIOStreams can report it
+# bigger than it is). AIOStreams' newer engine serves a gap as zeros instead of ending the
 # file, so a read that's mostly zeros counts too. A file that stops early, on two looks at least
 # 10 minutes apart, is replaced: its release is marked failed in Sonarr/Radarr (which blocklists
 # it), the file leaves the library and a search for another release starts. Every file is looked
@@ -52,9 +53,31 @@ cut_target() {
 # or away). A gap: AIOStreams' newer engine serves the parts it couldn't get as zeros instead of
 # ending the file. Video is packed data, with hardly a zero byte in a row: a read that's half zeros
 # or more landed in a gap.
+# cut_mkv_end FILE — where an MKV's video really ends, from its header (the Segment's size); empty
+# when it isn't an MKV or the size is open. AIOStreams can report a file bigger than that (a
+# season pack: 160 MB more on a 5.3 GB episode), and past the real end there's nothing to read.
+cut_mkv_end() {
+  local h pre p b n v open k c
+  h=$(timeout 60 dd if="$1" bs=4096 count=1 status=none 2>/dev/null | od -An -v -tx1 | tr -d ' \n')
+  [[ "${h:0:8}" == 1a45dfa3 && "$h" == *18538067* ]] || return 0
+  pre=${h%%18538067*}
+  (( ${#pre} % 2 == 0 )) || return 0
+  p=$(( ${#pre} / 2 + 4 ))                       # the size field's first byte
+  b=$(( 16#${h:p*2:2} )); (( b )) || return 0
+  n=1; while (( n <= 8 && !(b & (128 >> (n - 1))) )); do n=$((n + 1)); done
+  (( n <= 8 )) || return 0
+  v=$(( b & (255 >> n) )); open=$(( v == (255 >> n) ))
+  for (( k = 1; k < n; k++ )); do
+    c=$(( 16#${h:(p+k)*2:2} )); v=$(( v * 256 + c )); (( c == 255 )) || open=0
+  done
+  (( open )) || printf '%s' $(( p + n + v ))
+}
+
 cut_probe() {
-  local f=$1 s mb o n z buf
+  local f=$1 s mb o n z buf e
   s=$(stat -Lc %s "$f" 2>/dev/null) || return 2
+  e=$(cut_mkv_end "$f")
+  [[ "$e" =~ ^[0-9]+$ ]] && (( e > 8388608 && e < s )) && s=$e
   mb=$((s / 1048576))
   (( mb >= 8 )) || return 0
   buf=$(mktemp) || return 2
@@ -288,6 +311,19 @@ cut_holes() {
       size=$(stat -Lc %s "$tgt" 2>/dev/null) || continue
       bysize[$size]+="$link"$'\n'
     done < <(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null)
+    # the log gives the MKV's own end, which is the reported size unless AIOStreams reports it
+    # bigger (packs): then match by the end in each file's header (only read when needed)
+    local need=0 h e
+    while read -r size off; do [[ -n "${bysize[$size]:-}" ]] || need=1; done <<<"$holes"
+    if (( need )); then
+      while IFS= read -r link; do
+        tgt=$(cut_target "$link") || continue
+        is_video "${link##*/}" || continue
+        e=$(cut_mkv_end "$tgt"); [[ -n "$e" ]] || continue
+        h=$(stat -Lc %s "$tgt" 2>/dev/null) || continue
+        (( e != h )) && bysize[$e]+="$link"$'\n'
+      done < <(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null)
+    fi
     while read -r size off; do
       [[ -n "${bysize[$size]:-}" ]] || continue
       while IFS= read -r link; do

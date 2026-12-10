@@ -941,7 +941,7 @@ async function fileStats() {
   const rate = sweep && a.swept && a.at > a.asked ? a.swept / ((a.at - a.asked) / 3600) : 0;
   const eta = rate && a.swept < a.releases ? Math.max(1, Math.round((a.releases - a.swept) / rate)) : 0;
   const fileLeft = m ? Math.max(0, lib - read) : 0, fileHours = m ? Math.ceil(fileLeft / m.per_run * 5 / 60) : 0;
-  const brake = m && m.brake_at && now - m.brake_at < 7 * day;
+  const brake = m && m.brake_at && now - m.brake_at < day;
 
   const button = `<div class="task"><div><h3>Check the whole library now</h3><p>The full check and the quick read start over on everything, within 5 minutes. Takes a few hours; what's playing goes first.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
   const tiles = `<div class="now">
