@@ -403,19 +403,17 @@ async function pageHome() {
       ${recent.length ? `<div class="sec-h"><h2>Recently added</h2><a href="${esc(lanUrl(8096))}" target="_blank" rel="noopener">Open Emby</a></div>${shelf(recent)}` : ""}
       ${stuck.length ? `<div class="sec-h"><h2>Imports</h2></div><div class="checks">${stuck.map(importRow).join("")}</div>` : ""}
       ${attention.length ? `<div class="home-grid">
-        <div><h2>Needs your attention</h2><div class="checks">${attention.map(row).join("")}</div></div>
+        <div><h2>What needs you</h2><div class="checks">${attention.map(row).join("")}</div></div>
         <div>${appsPanel(a)}</div>
       </div>` : `<div class="apps-wide">${appsPanel(a)}</div>`}
-      <details class="more" ${S.openChecks ? "open" : ""}><summary>All ${d.checks.length} health checks${attention.length ? "" : " · all passing"}</summary>
-      ${groups.map(g => `<div class="group-title">${esc(g)}</div><div class="checks">${d.checks.filter(c => c.group === g).map(row).join("")}</div>`).join("")}
-      </details>`;
+      ${fold("home.checks", "All health checks", `${d.checks.length} checks${attention.length ? ` · ${attention.length} need${attention.length === 1 ? "s" : ""} you` : " · all passing"}`,
+        groups.map(g => `<div class="group-title">${esc(g)}</div><div class="checks">${d.checks.filter(c => c.group === g).map(row).join("")}</div>`).join(""))}`;
     el.querySelectorAll("[data-job]").forEach(b => b.onclick = () => runJob(b.dataset.job));
     el.querySelectorAll("[data-goto]").forEach(b => b.onclick = e => { e.preventDefault();
       if (b.dataset.goto === "stats") { S.stab = "watching"; W.view = "stats"; } goTo(b.dataset.goto); });
     el.querySelectorAll("[data-home-title]").forEach(b => b.onclick = e => { e.preventDefault();
       if (!b.dataset.homeTitle) return goTo("stats");
       S.stab = "watching"; W.from = "stats"; W.view = "title"; W.grp = b.dataset.homeTitle; W.via = b.dataset.homeVia; go("stats"); });
-    $("details.more", el).ontoggle = e => { S.openChecks = e.target.open; };
   };
   await load();
   poll(load, 30000);
@@ -850,6 +848,12 @@ async function systemStats() {
   const dns = d.dns, oom = d.oom.filter(o => Date.now() / 1000 - o.at < 7 * 86400);
   const vol = mb => mb >= 1048576 ? `${(mb / 1048576).toFixed(1)} TB` : gbTxt(mb);
   const net = n => n ? `<span title="received · sent">↓ ${vol(n.in)} · ↑ ${vol(n.out)}</span>` : "–";
+  // only what isn't fine; Home's health checks say the same, with their fixes
+  const srvNeeds = [
+    oom.length && [`${plural(oom.length, "app")} ran out of memory this week`, `${[...new Set(oom.map(o => esc(o.app_label || o.app || "")))].filter(Boolean).join(", ") || "An app"} hit ${oom.length === 1 ? "its" : "their"} memory limit and ${oom.length === 1 ? "was" : "were"} restarted. Apps below shows which one is close to its limit.`],
+    dns.piles_7d && [`Name lookups (DNS) piled up ${plural(dns.piles_7d, "time")} this week`, "Apps briefly couldn't reach each other. It often comes with memory running short; DNS pile-ups below has the details."],
+    d.disk.state === "filling" && d.disk.to_full_days <= 30 && [`The disk is full in about ${d.disk.to_full_days} days`, `It grows ${gbTxt(d.disk.per_day)} a day. Old backups and Emby's converted files are the usual suspects.`],
+  ].filter(Boolean);
   return `
     <p class="lead-s">The machine ninjarr runs on (a VM): how busy it is and how much memory each app uses. What's being watched is under Watching.</p>
     <div class="now">
@@ -859,6 +863,7 @@ async function systemStats() {
       ${N.swap_mb && N.swap_used_mb >= 1 ? `<div><b>${gbTxt(N.swap_used_mb)}</b><span>of ${gbTxt(N.swap_mb)} swap in use (memory moved to disk)</span></div>` : ""}
       ${dpct != null ? `<div><b>${dpct}%</b><span>of the ${gbTxt(N.disk_size_mb)} disk full${N.conv_mb >= 1024 ? ` · ${gbTxt(N.conv_mb)} of it is Emby converting what's being watched; it clears by itself` : ""}${dk ? ` · ${dk}` : ""}</span></div>` : ""}
     </div>
+    ${srvNeeds.length ? `<h2>What needs you</h2><div class="checks">${srvNeeds.map(([t, x]) => `<div class="item warn"><span class="mark" aria-label="warn"></span><div><h3>${t}</h3><div class="detail">${x}</div></div></div>`).join("")}</div>` : ""}
     <div class="wfacts">
       ${d.net_mb ? `<span>The server received <b>${vol(d.net_mb.in)}</b> and sent <b>${vol(d.net_mb.out)}</b> in the last ${span}</span>` : ""}
       <span>Each app has a memory limit; together they add up to <b>${gbTxt(d.ceilings_mb)}</b> of <b>${gbTxt(N.mem_total_mb)}</b>. That's fine: they rarely all peak at once</span>
@@ -867,17 +872,15 @@ async function systemStats() {
       ${dns.piles_7d ? `<span class="meh">Name lookups (DNS) piled up ${plural(dns.piles_7d, "time")} this week</span>` : ""}
     </div>
 
-    <div class="wchap"><h2 class="chap">Over ${span}</h2></div>
-    <div class="wgrid">
+    ${fold("server.charts", `Over ${span}`, "memory, CPU and network", `<div class="wgrid">
       ${chart("Memory in use", { unit: "", suffix: " GB", series: one("In use", "mem") }, `The highest point in each ${unit}, in GB, out of ${gbTxt(N.mem_total_mb)}.`)}
       ${waitShown ? chart("Waiting for memory", { suffix: "%", series: one("Waiting", "wait") }, `How much of the time apps were stuck waiting for memory (the worst 5 minutes in each ${unit}). Near 0 is healthy; it climbs when the server runs short, before it freezes.`) : ""}
       ${chart("CPU", { suffix: "%", series: one("CPU", "cpu") }, `How busy the processor was, on average in each ${unit}, all cores together. Emby converting a video shows up here.`)}
       ${chart("Network", { suffix: " GB", grouped: true, series: [{ name: "Received", color: "var(--s1)", values: d.series.in }, { name: "Sent", color: "var(--s2)", values: d.series.out }] },
         `GB in and out of the server in each ${unit}: streams to your players, usenet downloads, everything.`)}
-    </div>
+    </div>`)}
 
-    <div class="wchap"><h2 class="chap">Apps</h2></div>
-    <div class="tablewrap"><table class="ptable systable"><thead><tr><th>App</th><th>Memory · limit</th><th class="sp-c">Memory, last ${span}</th><th class="tr-c">Trend</th><th>CPU</th><th>Data in · out <span class="muted">${span}</span></th></tr></thead><tbody>
+    ${fold("server.apps", "Apps", d.apps[0] ? `${d.apps.length} apps · ${esc(d.apps[0].label)} uses the most memory (${gbTxt(d.apps[0].mb)})` : "no readings yet", `<div class="tablewrap"><table class="ptable systable"><thead><tr><th>App</th><th>Memory · limit</th><th class="sp-c">Memory, last ${span}</th><th class="tr-c">Trend</th><th>CPU</th><th>Data in · out <span class="muted">${span}</span></th></tr></thead><tbody>
       ${d.apps.map(a => `<tr><td>${appIcon(a.label)}${esc(a.label)}</td>
         <td class="memc"><div class="mem-t"><b>${gbTxt(a.mb)}</b>${a.limit_mb ? `<span class="muted"> of ${gbTxt(a.limit_mb)}</span>` : ""}</div>
           ${a.limit_mb ? `<span class="hb-t"><span style="width:${Math.min(100, Math.max(2, 100 * a.mb / a.limit_mb))}%${a.mb > 0.85 * a.limit_mb ? ";background:var(--warn)" : ""}"></span></span>` : ""}
@@ -888,14 +891,14 @@ async function systemStats() {
     <p class="cap"><b>Memory · limit</b>: what the app uses now, out of the most it may use; past its limit an app is restarted. The line shows the last ${span}, with the limit as the dashed top.
       <b>Trend</b>: whether the app's memory keeps creeping up, judged from the lowest it drops back to over two days or more.
       <b>CPU</b>: at the last reading; 100% is one full core.
-      <b>Data in · out</b>: what the app received (↓) and sent (↑) in the last ${span}. AIOStreams' ↓ is what it downloaded from usenet, Emby's ↑ what went out to your players.</p>
+      <b>Data in · out</b>: what the app received (↓) and sent (↑) in the last ${span}. AIOStreams' ↓ is what it downloaded from usenet, Emby's ↑ what went out to your players.</p>`)}
 
-    ${dns.piles_7d ? `<div class="wchap"><h2 class="chap">DNS pile-ups</h2></div>
+    ${dns.piles_7d ? fold("server.dns", "DNS pile-ups", plural(dns.piles_7d, "this week", "this week").replace(/^(\d+) .*/, "$1 this week"), `
     <p class="lead-s">Apps find each other and the internet through name lookups (DNS), which Docker answers. When too many wait at once, they fail until Docker catches up, and apps briefly can't reach each other. It often comes with memory running short.${waitShown ? " Compare with Waiting for memory above." : ""}</p>
     <div class="wgrid"><div class="tablewrap"><table class="ptable"><thead><tr><th>Day</th><th>Pile-ups</th></tr></thead><tbody>
       ${dns.days.map(x => `<tr><td>${esc(x.day)}</td><td class="num">${x.n}</td></tr>`).join("")}</tbody></table></div>
       ${dns.names.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>Name looked up during them</th><th>Used by</th><th>Times</th></tr></thead><tbody>
-      ${dns.names.map(x => `<tr><td>${esc(x.name)}</td><td class="muted">${esc(x.who || "–")}</td><td class="num">${x.n}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>` : ""}
+      ${dns.names.map(x => `<tr><td>${esc(x.name)}</td><td class="muted">${esc(x.who || "–")}</td><td class="num">${x.n}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>`) : ""}
 
     <p class="note">Measured every 5 minutes and kept for 7 days${d.since ? `, since ${esc(when(d.since))}` : ""}. Last reading ${esc(when(d.sampled))}.</p>`;
 
@@ -1819,9 +1822,9 @@ async function pageSystem() {
     ${images.length ? `<details class="versions"><summary>App versions in use (${images.length} apps, all tested together)</summary>
       <div class="tablewrap"><table><tbody>${images.map(([k, t]) => `<tr><td>${esc(k)}</td><td class="tag">${esc(t)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
 
-    <h2>The server</h2>${machineCard(h)}
+    ${fold("system.server", "The server", "the machine ninjarr runs on", machineCard(h))}
 
-    <h2>Backups</h2>
+    ${fold("system.backups", "Backups", b.visible === false ? "kept outside ninjarr's folder" : list.length ? `${plural(list.length, "backup")} · the latest ${esc(when(list[0].mtime))}${dr && dr.ok === true ? " · copied to Google Drive" : ""}` : "none yet", `
     ${b.visible === false ? `<div class="empty"><h3>Backups are kept elsewhere</h3><p>They go to a folder outside ninjarr's data folder, so Dojo can't list them.</p></div>`
       : list.length ? `<div class="panel"><ul class="list blist">${list.map(x => `
         <li><span><span class="when">${esc(when(x.mtime))}</span><span class="size">${size(x.size)}</span></span>
@@ -1830,14 +1833,13 @@ async function pageSystem() {
         <button class="btn plain danger" data-delete="${esc(x.name)}" data-when="${esc(when(x.mtime))}">Delete</button></span></li>`).join("")}</ul></div>
         <p class="note">Each backup holds every app's settings and data (not the movies and shows themselves). ${b.schedule === "off" ? `The nightly backup is off; turn it on in Settings → Backups.` : `One is made every night and the last ${b.keep} are kept.`} ${dr ? "Each one is also copied, encrypted, to Google Drive." : "They're stored on this server, so download one now and then to keep a copy somewhere else, or connect Google Drive below."}</p>`
       : `<div class="empty"><h3>No backups yet</h3><p>Make the first one now. After that, one is made every night.</p></div>`}
-    ${drivePanel(dr, b.drive_auth)}
+    ${drivePanel(dr, b.drive_auth)}`)}
 
-    <h2>Maintenance</h2>
-    <div class="panel">
+    ${fold("system.maintenance", "Maintenance", "re-apply settings, full check, restart", `<div class="panel" style="margin-top:12px">
       <div class="task"><div><h3>Re-apply all settings</h3><p>Writes your ninjarr settings into every app again. Safe to run any time; it fixes most problems caused by a setting changed by hand inside an app.</p></div><div class="actions"><button class="btn" data-job="wire">Re-apply</button></div></div>
       <div class="task"><div><h3>Run the full check</h3><p>Tests every app and the connections between them, and shows the log. The same as <code>./bootstrap.sh doctor</code> on the server.</p></div><div class="actions"><button class="btn" data-job="doctor">Run</button></div></div>
       <div class="task"><div><h3>Restart the server</h3><p>Turns the whole server off and on again, like a reboot. Everything stops for about a minute, including anything playing, then the apps and Dojo come back by themselves. Try it when the server seems slow or stuck.</p></div><div class="actions"><button class="btn" data-job="reboot">Restart</button></div></div>
-    </div>`;
+    </div>`)}`;
   el.querySelectorAll("[data-job]").forEach(x => x.onclick = async () => {
     if (x.dataset.job === "update" && upd === true && v.news) {
       const n = v.news, to = n.version && n.version !== v.ninjarr ? ` to ${n.version}` : "";
