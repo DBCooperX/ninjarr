@@ -918,26 +918,29 @@ async function fileStats() {
 
 // Stats → Files, top: AIOStreams asks the providers for every part of every release (lib/libcheck.sh)
 function aioCheck(a) {
-  const button = `<div class="task"><div><h3>Check whole library</h3><p>Every release is checked again: AIOStreams asks for every part of all of them in the night hours${a && a.window ? ` (${esc(a.window)})` : ""}, so evening streams aren't slowed down, and the quick read below looks at every file again, starting within 5 minutes.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
+  const button = `<div class="task"><div><h3>Check whole library</h3><p>Every release is checked again, starting within 5 minutes: AIOStreams asks for every part of all of them, and the quick read below looks at every file again. Whatever is playing goes first.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
   const head = `<div class="wchap"><h2 class="chap">Every part of every release</h2></div>`;
-  if (!a) return head + `<p class="lead-s">AIOStreams checks each release Sonarr and Radarr took from it: new ones often, older ones once a month. The numbers show up here within 5 minutes of AIOStreams' first check.</p>` + button;
+  if (!a) return head + `<p class="lead-s">AIOStreams checks each release Sonarr and Radarr took from it: new ones often, older ones once a month. The numbers show up here within 5 minutes.</p>` + button;
   const rep = a.repairs, done = rep.filter(r => r.state === "done").length, busy = rep.filter(r => ["pending", "blocklisted", "searched"].includes(r.state)).length;
   const stuck = rep.filter(r => r.state === "failed").length;
   const pct = a.releases ? Math.round(100 * Math.min(a.checked, a.releases) / a.releases) : 100;
   const sweep = a.asked && a.at - a.asked < 14 * 86400;
+  // at the pace since "Check whole library": hours for the rest
+  const rate = sweep && a.swept && a.at > a.asked ? a.swept / ((a.at - a.asked) / 3600) : 0;
+  const eta = rate && a.swept < a.releases ? Math.max(1, Math.round((a.releases - a.swept) / rate)) : 0;
   const status = r => r.state === "done" ? "Replaced" : r.state === "failed" ? `<span class="meh" title="In Sonarr or Radarr, search for it again">Couldn't be replaced${r.error ? `: ${esc(r.error)}` : ""}</span>`
     : "Blocklisted; Sonarr or Radarr looks for another copy";
-  return head + `<p class="lead-s">AIOStreams asks your providers for every part of each release Sonarr and Radarr took from it, in the night hours (${esc(a.window || "02:00-08:00")}): new releases often, ones older than a month once a month. A release with parts missing is replaced.</p>
+  return head + `<p class="lead-s">AIOStreams asks your providers for every part of each release Sonarr and Radarr took from it: new releases often, ones older than a month once a month. Whatever is playing goes first. A release with parts missing is replaced.</p>
     <div class="now">
       <div><b>${pct}%</b><span>of ${plural(a.releases, "release")} fully checked since ${esc(when(a.since))}</span></div>
       <div><b>${a.last_night}</b><span>checked in the last 24 hours${a.last_check ? ` · last one ${esc(when(a.last_check))}` : ""}</span></div>
-      <div><b>${a.due}</b><span>due for the next night hours</span></div>
+      <div><b>${a.due}</b><span>waiting to be checked</span></div>
       <div><b>${done + busy}</b><span>damaged ${done + busy === 1 ? "release" : "releases"} found in 30 days${busy ? ` · ${busy} being replaced` : ""}</span></div>
       ${stuck ? `<div><b class="meh">${stuck}</b><span>couldn't be replaced: search for ${stuck === 1 ? "it" : "them"} again in Sonarr or Radarr (list below)</span></div>` : ""}
     </div>
     <div class="wfacts">
-      ${sweep ? `<span>"Check whole library" ${esc(when(a.asked))}: ${a.swept} of ${plural(a.releases, "release")} done${a.swept < a.releases ? ", the rest in the next night hours" : ""}</span>` : ""}
-      ${a.degraded ? `<span>${plural(a.degraded, "release")} still ${a.degraded === 1 ? "has" : "have"} a few parts missing (they play, skipping a few seconds) until the replacement is in</span>` : ""}
+      ${sweep ? `<span>"Check whole library" ${esc(when(a.asked))}: ${a.swept} of ${plural(a.releases, "release")} done${eta ? `, the rest in about ${plural(eta, "hour")} at this pace` : ""}</span>` : ""}
+      ${a.degraded ? `<span>${plural(a.degraded, "release")} ${a.degraded === 1 ? "is" : "are"} known to have a few parts missing: ${a.degraded === 1 ? "it plays" : "they play"}, skipping a few seconds, and ${a.degraded === 1 ? "is" : "are"} replaced when the check reaches ${a.degraded === 1 ? "it" : "them"}</span>` : ""}
     </div>
     ${button}
     ${rep.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>Release</th><th>Why</th><th>What happened</th></tr></thead><tbody>
@@ -1200,8 +1203,8 @@ function libraryPanel(L, span) {
         : `<span class="good">All ${P.files} files are complete on usenet</span>`,
       P && (P.degraded || P.dead)
         ? `${P.items.map(x => `<span class="${x.dead ? "bad" : "meh"}">${src(x.link, esc(x.title))}</span>`).join(" · ")}${P.more ? ` <span class="meta">and ${P.more} more</span>` : ""}
-           <br>${[P.degraded && "Missing parts can make playback stutter or stop; Replace swaps them for another release.", P.dead && "Gone ones don't play; AIOStreams has Sonarr/Radarr replace them by itself, Replace does it now."].filter(Boolean).join(" ")} Checked every night by ${at("AIOStreams", "/dashboard/usenet/library", "AIOStreams")}.${oldNote}`
-        : `Your files stream from usenet; ${at("AIOStreams", "/dashboard/usenet/library", "AIOStreams")} checks every night that none of their parts went missing.${oldNote}`,
+           <br>${[P.degraded && "Missing parts can make playback stutter or stop; Replace swaps them for another release.", P.dead && "Gone ones don't play; AIOStreams has Sonarr/Radarr replace them by itself, Replace does it now."].filter(Boolean).join(" ")} Checked regularly by ${at("AIOStreams", "/dashboard/usenet/library", "AIOStreams")}.${oldNote}`
+        : `Your files stream from usenet; ${at("AIOStreams", "/dashboard/usenet/library", "AIOStreams")} checks regularly that none of their parts went missing.${oldNote}`,
       P && (P.degraded || P.dead) ? `<button class="btn" data-libs="sonarr/replace-broken radarr/replace-broken" data-confirm="replace">Replace ${P.degraded + P.dead}</button>` : "")}
     ${row("Not found yet", M.episodes || M.movies ? [M.episodes && plural(M.episodes, "episode"), M.movies && plural(M.movies, "movie")].filter(Boolean).join(" · ") : `<span class="good">Nothing waiting</span>`,
       M.episodes || M.movies ? `${t(M.titles)}<br>Already out and wanted, but no release found yet. Sonarr and Radarr keep looking · ${[M.episodes && at("Sonarr", "/wanted/missing", "Sonarr"), M.movies && at("Radarr", "/wanted/missing", "Radarr")].filter(Boolean).join(" · ")}` : "Every aired episode and released movie you follow has a file.",

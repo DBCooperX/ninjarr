@@ -206,6 +206,17 @@ aiostreams_engine_mem() {
 
 # AIOStreams reads all of this at start-up. A setting given here is locked (read-only) in its
 # dashboard — the point: ninjarr.env stays the single source of truth, and a rerun restores it.
+# aiostreams_recheck_concurrency — releases AIOStreams checks at once: one per 20 connections of the
+# main (not backup) providers, 2 to 8 (each check asks about a dozen parts at a time)
+aiostreams_recheck_concurrency() {
+  local c
+  c=$(jq -r '[.[]? | select(.enabled != false and .isBackup != true) | (.maxConnections // 10)] | add // 10' \
+        <<<"${USENET_PROVIDERS:-[]}" 2>/dev/null) || c=10
+  [[ "$c" =~ ^[0-9]+$ ]] || c=10
+  c=$(( c / 20 )); (( c < 2 )) && c=2; (( c > 8 )) && c=8
+  printf '%s' "$c"
+}
+
 write_aiostreams_env() {
   local f="$ROOT/.state/aiostreams.env" instances
   instances=$(jq -nc --arg sk "$SONARR_API_KEY" --arg rk "$RADARR_API_KEY" '[
@@ -228,11 +239,14 @@ write_aiostreams_env() {
     printf "ARR_QUEUE_CLEANUP_ENABLED='true'\n"
     # usenet engine
     printf "USENET_PROVIDERS='%s'\n" "$USENET_PROVIDERS"
-    # every night (lib/libcheck.sh): every part of each release that's due asked for again, so one
-    # that lost parts since its import is replaced before anyone presses play
+    # at any hour (lib/libcheck.sh): every part of each release that's due asked for again, so one
+    # that lost parts since its import is replaced before anyone presses play. The engine serves
+    # playback first; how many releases at once follows the providers' connections
     printf "USENET_RECHECK_SCOPE='sabnzbd'\n"
     printf "USENET_RECHECK_DEPTH='full'\n"
-    printf "USENET_RECHECK_WINDOW='%s'\n" "$LIBCHECK_WINDOW"
+    printf "USENET_RECHECK_CONCURRENCY='%s'\n" "$(aiostreams_recheck_concurrency)"
+    printf "USENET_RECHECK_BATCH_SIZE='100'\n"
+    printf "USENET_RECHECK_WINDOW=''\n"
     # check every part of a release in the background, so damage is known before anyone presses
     # play, and tell Sonarr/Radarr "still downloading" until that check is done (up to 5 min; a
     # release found damaged later is still replaced through them)

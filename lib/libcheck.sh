@@ -1,19 +1,18 @@
 # shellcheck shell=bash
 # ninjarr — the library check: is every release behind the library still whole on usenet?
 #
-# AIOStreams does the checking itself (write_aiostreams_env: USENET_RECHECK_DEPTH=full). In the night
-# hours (USENET_RECHECK_WINDOW) it asks the providers for every part of each release that's due:
-# new posts often, ones older than 30 days once a month. A release with parts missing is handed back
-# to Sonarr/Radarr, which blocklist it and get another copy. This file reads what it did from
-# AIOStreams' database for Dojo (every 5 minutes, from host-status), and `check-library` (Dojo's
-# "Check whole library") makes every release due, so the next night checks them all, and has
-# ninjarr's own quick read (lib/cutcheck.sh) look at every file again, starting right away.
+# AIOStreams does the checking itself (write_aiostreams_env: USENET_RECHECK_DEPTH=full), at any hour:
+# its engine always serves playback first, and a release that's playing is left for later. It asks
+# the providers for every part of each release that's due: new posts often, ones older than 30 days
+# once a month. A release with parts missing is handed back to Sonarr/Radarr, which blocklist it and
+# get another copy. This file reads what it did from AIOStreams' database for Dojo (every 5 minutes,
+# from host-status), and `check-library` (Dojo's "Check whole library") makes every release due
+# right away and has ninjarr's own quick read (lib/cutcheck.sh) look at every file again.
 #
 # .state/libcheck.json   the numbers Dojo → Stats → Files shows
 # .state/libcheck.since  epoch ms: when ninjarr first asked for full checks (earlier ones were samples)
 # .state/libcheck.asked  epoch s: the last "Check whole library"
 
-LIBCHECK_WINDOW='02:00-08:00'   # AIOStreams' night hours for checking (its server time = TZ)
 
 libcheck_db() { local db="$NINJARR_DATA/appdata/aiostreams/db.sqlite"; [[ -f "$db" ]] && printf '%s' "$db"; }
 
@@ -61,14 +60,13 @@ libcheck_summary() {
     --argjson at "$now" --argjson since "$since" --argjson asked "$(( asked * 1000 ))" \
     --argjson total "$total" --argjson full "$full" --argjson swept "$swept" --argjson due "$due" \
     --argjson night "$lastnight" --argjson degraded "$degraded" --argjson last "$last" \
-    --arg window "$LIBCHECK_WINDOW" \
-    '{at: $at, since: $since, asked: $asked, window: $window, releases: $total, checked: $full, swept: $swept,
+    '{at: $at, since: $since, asked: $asked, releases: $total, checked: $full, swept: $swept,
       due: $due, last_night: $night, degraded: $degraded, last_check: $last,
       repairs: map(select(type == "object"))}' >"$out.tmp" 2>>"${LOG:-/dev/null}" && mv -f "$out.tmp" "$out"
 }
 
-# check-library — every release due for AIOStreams' full check tonight, every file for ninjarr's quick
-# read now (Dojo's "Check whole library")
+# check-library — every release due for AIOStreams' full check and every file for ninjarr's quick read,
+# now (Dojo's "Check whole library")
 check_library() {
   local db n
   mkdir -p "$ROOT/.state"
@@ -77,10 +75,10 @@ check_library() {
   db=$(libcheck_db) || { warn "AIOStreams' database isn't there — is AIOStreams set up?"; return 0; }
   command -v sqlite3 >/dev/null || die "sqlite3 is missing — run ./bootstrap.sh once, it installs it"
   libcheck_since >/dev/null
-  # due now, so AIOStreams' night check takes all of them (a dead one is never checked again: left out)
+  # due now, so AIOStreams' check works through all of them (a dead one is never checked again: left out)
   n=$(sqlite3 "$db" ".timeout 15000" "UPDATE usenet_library SET next_check_at = 0
         WHERE $LIBCHECK_MINE AND nzb_url IS NOT NULL; SELECT changes();" 2>>"$LOG") \
     || die "AIOStreams' database couldn't be changed (see $LOG) — nothing else was changed"
-  ok "AIOStreams checks every part of all ${n:-0} releases in the night hours ($LIBCHECK_WINDOW)"
+  ok "AIOStreams checks every part of all ${n:-0} releases, $(aiostreams_recheck_concurrency) at a time, starting within 5 minutes"
   libcheck_summary || true
 }

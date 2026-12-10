@@ -134,7 +134,7 @@ def library_check():
     out = {k: d.get(k) if isinstance(d.get(k), int) else 0
            for k in ("releases", "checked", "swept", "due", "last_night", "degraded")}
     out.update(at=sec(d.get("at")), since=sec(d.get("since")), asked=sec(d.get("asked")),
-               last_check=sec(d.get("last_check")), window=str(d.get("window") or ""))
+               last_check=sec(d.get("last_check")))
     repairs = []
     for r in d.get("repairs") or []:
         if not isinstance(r, dict) or r.get("state") not in ("pending", "blocklisted", "searched", "done", "failed"):
