@@ -21,6 +21,16 @@
 # .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file   (for Dojo, 30 days)
 # .state/cutcheck.days     day<TAB>checked<TAB>stopped-early   (for Dojo, 30 days)
 # .state/cutcheck.json     the last pass and the library's numbers (for Dojo → Stats → Files)
+# .state/cutcheck.holes    first-at<TAB>path<TAB>offset   (zeros AIOStreams served while someone watched)
+# .state/cutcheck.logat    up to when AIOStreams' log was read
+#
+# Damage while playing: a release can have every part on usenet and still hold a few KB of zeros
+# (a part that exists but is broken). AIOStreams' full check asks whether each part exists, so it
+# passes; the quick read rarely lands on so small a hole. But when someone plays it, AIOStreams
+# logs "hole fill serves damage as it is from N … bad element id … 000…" — with the file's size,
+# not its name. ninjarr reads that log every 5 minutes, finds the library file of that size,
+# reads 4 KB at N, and if that's all zeros, looks again 10 minutes later and replaces it like a
+# file that stops early.
 
 CUTCHECK_PASS=40         # files looked at per 5-minute pass
 CUTCHECK_PER_RUN=$CUTCHECK_PASS
@@ -63,11 +73,11 @@ cut_probe() {
   return 0
 }
 
-cut_log() { # cut_log APP replaced|manual TITLE FILE
+cut_log() { # cut_log APP replaced|manual TITLE FILE [playback] — playback: found while someone watched
   local f="$ROOT/.state/cutcheck.tsv" cut
   cut=$(date -d '30 days ago' +%s)
   { [[ ! -f "$f" ]] || awk -F'\t' -v c="$cut" '$1 >= c' "$f"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "${3//$'\t'/ }" "${4//$'\t'/ }"; } >"$f.tmp"
+    printf '%s\t%s\t%s\t%s\t%s%s\n' "$(date +%s)" "$1" "$2" "${3//$'\t'/ }" "${4//$'\t'/ }" "${5:+$'\t'$5}"; } >"$f.tmp"
   mv -f "$f.tmp" "$f"
 }
 
@@ -241,6 +251,78 @@ cut_summary() {
     && mv -f "$f.tmp" "$f"
 }
 
+# cut_zeros FILE OFFSET — 0 when the 4 KB at OFFSET are all zeros (2: couldn't read them)
+cut_zeros() {
+  local n z
+  n=$(timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count=4096 bs=4096 status=none 2>/dev/null | wc -c) || return 2
+  (( n == 4096 )) || return 2
+  z=$(timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count=4096 bs=4096 status=none 2>/dev/null | tr -d '\0' | wc -c)
+  (( z == 0 ))
+}
+
+# cut_log_holes — "SIZE OFFSET" for each hole of zeros AIOStreams served since the last read
+cut_log_holes() {
+  local at="$ROOT/.state/cutcheck.logat" since now
+  now=$(date +%s)
+  since=$(cat "$at" 2>/dev/null || echo $(( now - 600 )))
+  [[ "$since" =~ ^[0-9]+$ ]] && (( since <= now && now - since < 86400 )) || since=$(( now - 600 ))
+  command -v docker >/dev/null || return 0
+  docker logs aiostreams --since "$since" --until "$now" 2>&1 \
+    | grep -oE 'serves damage as it is from [0-9]+: tracker lost the structure; tracker: bad element id at [0-9]+ under \[[0-9]+\.\.Some\([0-9]+\)[^]]*\]: 0{32} \| 0{32}' \
+    | sed -E 's/.*from ([0-9]+):.* under \[[0-9]+\.\.Some\(([0-9]+)\).*/\2 \1/' | sort -u
+  [[ -n "${CUT_DRYRUN:-}" ]] || printf '%s' "$now" >"$at"
+}
+
+# cut_holes — new holes from the log become suspects; ones that are still there 10 minutes later
+# are replaced (the same daily limit as files that stop early)
+cut_holes() {
+  local f="$ROOT/.state/cutcheck.holes" now size off link tgt first out state title app keep="" r
+  local -A bysize=() known=()
+  now=$(date +%s); touch "$f"
+  while IFS=$'\t' read -r first link off; do [[ -n "$link" ]] && known[$link]=1; done <"$f"
+  local holes; holes=$(cut_log_holes) || holes=""
+  if [[ -n "$holes" ]]; then
+    # library files by size (only looked up when there's a hole to place)
+    while IFS=$'\t' read -r link; do
+      tgt=$(cut_target "$link") || continue
+      size=$(stat -Lc %s "$tgt" 2>/dev/null) || continue
+      bysize[$size]+="$link"$'\n'
+    done < <(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null)
+    while read -r size off; do
+      [[ -n "${bysize[$size]:-}" ]] || continue
+      while IFS= read -r link; do
+        [[ -n "$link" && -z "${known[$link]:-}" ]] || continue
+        tgt=$(cut_target "$link") || continue
+        cut_zeros "$tgt" "$off" || continue
+        known[$link]=1
+        printf '%s\t%s\t%s\n' "$now" "$link" "$off" >>"$f"
+        cut_say "${link##*/}: broke while playing (zeros at $off)" warn
+      done <<<"${bysize[$size]}"
+    done <<<"$holes"
+  fi
+  # the second look
+  while IFS=$'\t' read -r first link off <&3; do
+    [[ -n "$link" && -L "$link" ]] || continue
+    if (( now - first < CUTCHECK_CONFIRM )); then keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
+    (( now - first < 7 * 86400 )) || continue
+    tgt=$(cut_target "$link") || continue
+    r=0; cut_zeros "$tgt" "$off" || r=$?
+    case $r in
+      1) cut_say "${link##*/}: plays past the bad spot now" ok; continue ;;
+      2) keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue ;;
+    esac
+    if [[ -n "${CUT_DRYRUN:-}" ]]; then cut_say "${link##*/}: broke while playing — would be replaced" warn; keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
+    if (( $(cut_replaced_today) >= CUTCHECK_MAX_DAY )); then keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
+    out=$(cut_replace "$link") || { keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; }
+    IFS=$'\t' read -r state title app <<<"$out"
+    case $state in
+      replaced|manual) cut_log "$app" "$state" "$title" "${link##*/}" playback ;;
+    esac
+  done 3<"$f"
+  [[ -n "${CUT_DRYRUN:-}" ]] && return 0
+  printf '%s' "$keep" >"$f.tmp"; mv -f "$f.tmp" "$f"
+}
+
 # cutcheck — the 5-minute pass from host-status
 cutcheck() {
   [[ -n "${NINJARR_DATA:-}" && -d "$NINJARR_DATA/library" ]] || return 0
@@ -248,6 +330,7 @@ cutcheck() {
   [[ -d "$NINJARR_DATA/stream/aiostreams/usenet" ]] || return 0     # AIOStreams' library isn't mounted
   mkdir -p "$ROOT/.state"
   cut_suspects || true
+  cut_holes || true
   cut_scan || true
 }
 

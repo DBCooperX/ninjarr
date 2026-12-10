@@ -32,3 +32,15 @@ def test_housekeeping(tmp_path):
     assert sysstats.housekeeping(str(tmp_path)) == {"at": 1765350000, "freed_mb": 26388}
     (tmp_path / "housekeeping.json").write_text("{bad")
     assert sysstats.housekeeping(str(tmp_path)) is None
+
+
+def test_cutcheck_entries_says_what_found_it(tmp_path, monkeypatch):
+    import time
+    import health
+    monkeypatch.setattr(health, "STATE", tmp_path)
+    now = int(time.time())
+    (tmp_path / "cutcheck.tsv").write_text(
+        f"{now}\tsonarr\treplaced\tShow.S01.1080p-GRP\tShow - S01E01.mkv\n"
+        f"{now}\tsonarr\tmanual\tShow.S02.2160p-GRP\tShow - S02E01.mkv\tplayback\n")
+    got = {e["file"]: e["by"] for e in health.cutcheck_entries()}
+    assert got == {"Show - S01E01.mkv": "read", "Show - S02E01.mkv": "playback"}

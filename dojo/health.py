@@ -108,7 +108,8 @@ def namefix_checks():
 
 def cutcheck_entries(days=7):
     """Episodes and movies the host found stopping early and had replaced (bootstrap.sh host-status,
-    lib/cutcheck.sh), newest first: {at, app, state (replaced | manual), title, file}."""
+    lib/cutcheck.sh), newest first: {at, app, state (replaced | manual), title, file, by (read: the
+    quick read · playback: zeros AIOStreams served while someone watched)}."""
     out, since = [], time.time() - days * 86400
     try:
         lines = (STATE / "cutcheck.tsv").read_text(errors="replace").splitlines()
@@ -116,8 +117,9 @@ def cutcheck_entries(days=7):
         return out
     for ln in lines:
         p = ln.split("\t")
-        if len(p) == 5 and p[0].isdigit() and int(p[0]) >= since and p[2] in ("replaced", "manual"):
-            out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]), "file": p[4]})
+        if len(p) in (5, 6) and p[0].isdigit() and int(p[0]) >= since and p[2] in ("replaced", "manual"):
+            out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]), "file": p[4],
+                        "by": "playback" if len(p) == 6 and p[5] == "playback" else "read"})
     return sorted(out, key=lambda e: -e["at"])
 
 

@@ -922,10 +922,11 @@ async function fileStats() {
       state: r.state === "done" ? "done" : r.state === "failed" ? "stuck" : "busy" });
   }
   for (const e of d.events) {   // a season pack's episodes on one row
-    const r = found.find(x => x.by === "Quick read" && x.name === e.title && x.kind === e.state && Math.abs(x.at - e.at) < day);
+    const by = e.by === "playback" ? "Playback" : "Quick read";
+    const r = found.find(x => x.by === by && x.name === e.title && x.kind === e.state && Math.abs(x.at - e.at) < day);
     if (r) { r.files.push(e.file); continue; }
-    found.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by: "Quick read", why: "Stopped early",
-      what: e.state === "replaced" ? "Replaced" : `<span class="meh">Needs you: in ${App(e.app)}, delete it and search again</span>`,
+    found.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by, why: e.by === "playback" ? "Broke while playing" : "Stopped early",
+      what: e.state === "replaced" ? "Replaced" : `<span class="meh" title="${App(e.app)} has no record of grabbing it, so ninjarr can't blocklist it; pick another release there with Interactive Search">Pick another in ${App(e.app)}</span>`,
       state: e.state === "replaced" ? "done" : "stuck" });
   }
   found.sort((x, y) => y.at - x.at);
@@ -942,7 +943,7 @@ async function fileStats() {
   const fileLeft = m ? Math.max(0, lib - read) : 0, fileHours = m ? Math.ceil(fileLeft / m.per_run * 5 / 60) : 0;
   const brake = m && m.brake_at && now - m.brake_at < 7 * day;
 
-  const button = `<div class="task"><div><h3>Check the whole library now</h3><p>Both checks start over on everything, within 5 minutes. Takes a few hours; what's playing goes first.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
+  const button = `<div class="task"><div><h3>Check the whole library now</h3><p>The full check and the quick read start over on everything, within 5 minutes. Takes a few hours; what's playing goes first.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
   const tiles = `<div class="now">
       <div><b>${fixed}</b><span>damaged ${fixed === 1 ? "copy" : "copies"} found and replaced in 30 days${n("busy") ? ` · ${n("busy")} still being replaced` : ""}</span></div>
       ${stuck ? `<div><b class="meh">${stuck}</b><span>need you: see below</span></div>` : ""}
@@ -954,7 +955,7 @@ async function fileStats() {
       ${list.map(f => `<tr><td class="muted">${f.at ? esc(when(f.at)) : "–"}</td><td${f.files && f.files.length === 1 ? ` title="${esc(f.files[0])}"` : ""}>${esc(f.name)}${tip(f)}</td><td class="muted">${f.why}</td><td class="muted">${f.by}</td><td>${f.what}</td></tr>`).join("")}</tbody></table></div>`;
   const needs = found.filter(f => f.state === "stuck");
 
-  const how = fold("files.how", "How the checks work", "two checks, all the time", `
+  const how = fold("files.how", "How the checks work", "three checks, all the time", `
     <h3 class="sub">Full check, by AIOStreams</h3>
     <p class="lead-s">Asks your usenet providers for every part of each release. Finds damage anywhere in a release, even in parts nobody has watched yet. New releases are checked often, ones older than a month once a month.</p>
     ${a ? `<div class="wfacts">
@@ -963,6 +964,8 @@ async function fileStats() {
       ${a.degraded ? `<span>${plural(a.degraded, "release")} with a few parts missing still to be replaced: ${a.degraded === 1 ? "it plays" : "they play"}, skipping a few seconds</span>` : ""}
       ${a.parked ? `<span>${plural(a.parked, "replaced release")} no longer checked (AIOStreams keeps ${a.parked === 1 ? "it" : "them"}, marked damaged, so ${a.parked === 1 ? "it isn't" : "they aren't"} offered again)</span>` : ""}
     </div>` : `<p class="lead-s">No numbers yet; they show up within 5 minutes.</p>`}
+    <h3 class="sub">While playing, by ninjarr</h3>
+    <p class="lead-s">Some releases have every part on usenet, yet one part holds a few KB of zeros. The checks above can miss that; it shows when someone plays it. ninjarr reads AIOStreams' log every 5 minutes, finds the file it was serving, and replaces it if the zeros are still there 10 minutes later.</p>
     <h3 class="sub">Quick read, by ninjarr</h3>
     <p class="lead-s">Reads a little at the start, middle and end of every file, the way Emby does. Finds files that stop early or come back empty. A file that does it twice, 10 minutes apart, is replaced.</p>
     ${m ? `<div class="wfacts">
