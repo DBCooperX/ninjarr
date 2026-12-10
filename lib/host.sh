@@ -193,6 +193,17 @@ aiostreams_base_url() {
   if [[ -n "${DOMAIN:-}" ]]; then printf 'https://stream.%s' "$DOMAIN"; else printf 'http://%s:3000' "$(host_ip)"; fi
 }
 
+# aiostreams_engine_mem 4g → 1024MB: a quarter of AIOStreams' ceiling for its usenet engine (at least
+# AIOStreams' own default, 256 MB); the rest is for AIOStreams itself
+aiostreams_engine_mem() {
+  local v=${1,,} mb
+  if [[ "$v" =~ ^([0-9]+)(g|gb)$ ]]; then mb=$(( BASH_REMATCH[1] * 1024 ))
+  elif [[ "$v" =~ ^([0-9]+)(m|mb)$ ]]; then mb=${BASH_REMATCH[1]}
+  else mb=4096; fi
+  mb=$(( mb / 4 )); (( mb < 256 )) && mb=256
+  printf '%sMB' "$mb"
+}
+
 # AIOStreams reads all of this at start-up. A setting given here is locked (read-only) in its
 # dashboard — the point: ninjarr.env stays the single source of truth, and a rerun restores it.
 write_aiostreams_env() {
@@ -219,9 +230,22 @@ write_aiostreams_env() {
     printf "USENET_PROVIDERS='%s'\n" "$USENET_PROVIDERS"
     printf "USENET_RECHECK_SCOPE='sabnzbd'\n"
     printf "USENET_RECHECK_WINDOW='02:00-08:00'\n"
-    printf "USENET_VERIFY_CONTENT='true'\n"
-    # the downloaded NZBs are what the library streams from: keep plenty (default is 1 GB)
-    printf "BUILTIN_NZB_GRAB_DISK_CACHE_BYTES='20GB'\n"
+    # check every part of a release in the background, so damage is known before anyone presses
+    # play, and tell Sonarr/Radarr "still downloading" until that check is done (up to 5 min; a
+    # release found damaged later is still replaced through them)
+    printf "USENET_VERIFY_MODE='census'\n"
+    printf "USENET_ARR_WAIT_FOR_CENSUS='true'\n"
+    printf "USENET_ARR_CENSUS_HOLD_TIMEOUT='300'\n"
+    # parts the providers lost are rebuilt from the release's recovery files, so it plays to the end;
+    # each rebuild downloads the whole release once (REPAIR_DAMAGED='no' in ninjarr.env turns it off)
+    printf "USENET_PAR2_REBUILD='%s'\n" "$([[ "${REPAIR_DAMAGED:-yes}" == no ]] && echo false || echo true)"
+    # never drop unplayed releases from the library: Sonarr/Radarr's links point into it.
+    # Set here, it's also locked in AIOStreams' own settings page
+    printf "USENET_LIBRARY_RETENTION='0'\n"
+    # the usenet engine's share of AIOStreams' memory ceiling (AIOSTREAMS_MEM)
+    printf "USENET_MEMORY_LIMIT='%s'\n" "$(aiostreams_engine_mem "${AIOSTREAMS_MEM:-4g}")"
+    # NZBs that AIOStreams hands out again (default is 1 GB)
+    printf "PROXY_NZB_DISK_CACHE_BYTES='20GB'\n"
     # AIOStreams is a download client here, never an indexer in front of the arrs
     printf "ENABLE_NAB_API='false'\n"
   } >"$f.tmp"
