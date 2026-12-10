@@ -23,7 +23,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="1.8.1"
+NINJARR_VERSION="1.9.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -277,7 +277,7 @@ main() {
       rm -f "$(backup_dir)/$2"; ok "deleted $2"; drive_forget "$2"; return 0 ;;
     host-status) # the VM's status for Dojo: updates, memory, CPU, disk (timer, every 5 minutes);
       # then imports stuck on broken file names (lib/namefix.sh), then files that stop early (lib/cutcheck.sh)
-      LOG=/dev/null; env_load || true; gpu_followup; host_status; namefix || true; cutcheck || true; libcheck_summary || true; return 0 ;;
+      LOG=/dev/null; env_load || true; gpu_followup; host_status; namefix || true; cutcheck || true; libcheck_summary || true; housekeeping || true; return 0 ;;
     check-files) # check-files [--list] — every library file for an early end, right away
       [[ $EUID -eq 0 ]] || die "run it with sudo"
       LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; check_files "${2:-}"; return 0 ;;

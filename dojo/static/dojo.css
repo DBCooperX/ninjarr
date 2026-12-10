@@ -570,3 +570,4 @@ details.pb > summary .muted { font-size: .88rem; }
   .systable .sp-c, .systable .tr-c, .systable .spark-net { display: none; }
   .tr-m { display: block; }
 }
+.lib.needs .lrow { grid-template-columns: 1fr auto; }

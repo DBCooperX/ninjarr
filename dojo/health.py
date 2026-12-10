@@ -132,7 +132,7 @@ def library_check():
         return None
     sec = lambda v: int(v) // 1000 if isinstance(v, (int, float)) and v > 0 else None
     out = {k: d.get(k) if isinstance(d.get(k), int) else 0
-           for k in ("releases", "checked", "swept", "due", "last_night", "degraded")}
+           for k in ("releases", "checked", "swept", "due", "last_night", "degraded", "parked")}
     out.update(at=sec(d.get("at")), since=sec(d.get("since")), asked=sec(d.get("asked")),
                last_check=sec(d.get("last_check")))
     repairs = []

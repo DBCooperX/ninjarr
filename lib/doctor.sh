@@ -62,6 +62,12 @@ doctor() {
   else
     d_ok "library mount is shared"
   fi
+  if [[ -z "${down[aiostreams]:-}" ]] && command -v sqlite3 >/dev/null && libcheck_db >/dev/null; then
+    local miss; miss=$(libcheck_schema)
+    if [[ -z "$miss" ]]; then d_ok "AIOStreams' library list reads as ninjarr expects"
+    elif [[ "$miss" == usenet_library ]]; then d_warn "AIOStreams has no library list yet (nothing downloaded so far?)"
+    else d_fail "AIOStreams' library list changed shape (missing: $miss) — the library check and its stats can't work with this AIOStreams version"; fi
+  fi
   if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
     heading "Timers"
     systemctl is-active -q ninjarr-backup.timer && d_ok "nightly backup" || d_warn "nightly backup timer not active — run ./bootstrap.sh"

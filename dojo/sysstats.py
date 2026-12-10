@@ -3,6 +3,8 @@ container it shows the whole VM: memory, CPU, the kernel's memory-pressure figur
 from what the host writes every 5 minutes (bootstrap.sh host-status → .state/system.tsv,
 memory.tsv, dns.tsv), and the forecasts built on it: an app whose memory keeps growing, a disk
 that is filling up. The same numbers feed the health checks on Home."""
+import json
+import os
 import time
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -267,6 +269,16 @@ def buckets(window, now):
     return 86400, 1800, "%H:%M"
 
 
+def housekeeping(state):
+    """The daily tidy-up of old app versions (bootstrap.sh host-status → .state/housekeeping.json)."""
+    try:
+        with open(os.path.join(state, "housekeeping.json")) as f:
+            d = json.load(f)
+        return {"at": int(d["at"]), "freed_mb": max(0, int(d.get("freed_mb") or 0))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def page(state, hs, window="24h"):
     now = time.time()
     span, step, fmt = buckets(window, now)
@@ -336,6 +348,7 @@ def page(state, hs, window="24h"):
                 "disk_used_mb": last["dused"] if last else None, "disk_size_mb": last["dsize"] if last else None,
                 "conv_mb": last["conv"] if last else None},
         "ceilings_mb": sum(v for v in limits.values() if v),
+        "housekeeping": housekeeping(state),
         # the whole VM over the period, in MB (its counters are bytes)
         "net_mb": {k: round(v / 1048576) for k, v in (transferred(srows_all, since) or {}).items()} or None,
         "apps": apps,

@@ -9,6 +9,11 @@
 # from host-status), and `check-library` (Dojo's "Check whole library") makes every release due
 # right away and has ninjarr's own quick read (lib/cutcheck.sh) look at every file again.
 #
+# A replaced release stays in AIOStreams' list on purpose: there it's marked damaged, which keeps
+# AIOStreams from offering it again in its own search results. But AIOStreams keeps checking it, and
+# logs a replacement for it every time. libcheck_park takes those out of the checks, only when
+# Sonarr/Radarr finished replacing it and no library file points at it any more.
+#
 # .state/libcheck.json   the numbers Dojo → Stats → Files shows
 # .state/libcheck.since  epoch ms: when ninjarr first asked for full checks (earlier ones were samples)
 # .state/libcheck.asked  epoch s: the last "Check whole library"
@@ -19,8 +24,35 @@ libcheck_db() { local db="$NINJARR_DATA/appdata/aiostreams/db.sqlite"; [[ -f "$d
 # libcheck_q DB SQL — rows tab-separated; fails when the database can't be read or has changed shape
 libcheck_q() { sqlite3 -readonly -separator $'\t' "$1" ".timeout 10000" "$2" 2>>"${LOG:-/dev/null}"; }
 
-# The releases Sonarr and Radarr took from AIOStreams that can still be played
-LIBCHECK_MINE="origin = 'sabnzbd' AND status IN ('available', 'degraded')"
+# The releases Sonarr and Radarr took from AIOStreams that can still be played, without the ones
+# already replaced (AIOStreams keeps those in its list, but nothing in the library points at them)
+LIBCHECK_MINE="origin = 'sabnzbd' AND status IN ('available', 'degraded')
+  AND COALESCE(json_extract(arr_link, '\$.repair.state'), '') <> 'done'"
+
+LIBCHECK_PARKED=253402300799000   # next_check_at of a parked release: the year 9999, so never
+
+# libcheck_inuse — the releases library files point at: by-id/<hash>, or completed/<category>/<name>
+libcheck_inuse() {
+  find "$NINJARR_DATA/library" -type l -printf '%l\n' 2>/dev/null | awk -F/ '
+    { for (i = 1; i < NF; i++) {
+        if ($i == "by-id") { print $(i + 1); next }
+        if ($i == "completed" && i + 2 <= NF) { print $(i + 2); next } } }' | sort -u
+}
+
+# libcheck_park DB — replaced releases nothing points at: no more checks (kept, still marked damaged)
+libcheck_park() {
+  local db=$1 inuse sql
+  inuse=$(libcheck_inuse | sed "s/'/''/g; s/.*/('&')/" | paste -sd, -)
+  sql="CREATE TEMP TABLE inuse (k TEXT PRIMARY KEY);"
+  [[ -n "$inuse" ]] && sql+="INSERT OR IGNORE INTO inuse VALUES $inuse;"
+  sql+="UPDATE usenet_library SET next_check_at = $LIBCHECK_PARKED
+          WHERE origin = 'sabnzbd' AND status IN ('degraded', 'failed')
+            AND json_extract(arr_link, '\$.repair.state') = 'done'
+            AND COALESCE(next_check_at, 0) <> $LIBCHECK_PARKED AND COALESCE(protected, 0) = 0
+            AND nzb_hash NOT IN (SELECT k FROM inuse) AND COALESCE(name, '') NOT IN (SELECT k FROM inuse);
+        SELECT changes();"
+  sqlite3 "$db" ".timeout 15000" "$sql" 2>>"${LOG:-/dev/null}"
+}
 
 libcheck_since() {
   local f="$ROOT/.state/libcheck.since"
@@ -34,6 +66,10 @@ libcheck_summary() {
   db=$(libcheck_db) || return 0
   mkdir -p "$ROOT/.state"
   out="$ROOT/.state/libcheck.json"
+  local parked
+  libcheck_park "$db" >/dev/null || true
+  parked=$(libcheck_q "$db" "SELECT COUNT(*) FROM usenet_library WHERE next_check_at = $LIBCHECK_PARKED") || parked=0
+  [[ "$parked" =~ ^[0-9]+$ ]] || parked=0
   now=$(( $(date +%s) * 1000 )); since=$(libcheck_since)
   asked=$(cat "$ROOT/.state/libcheck.asked" 2>/dev/null || echo 0); [[ "$asked" =~ ^[0-9]+$ ]] || asked=0
   night=$(( now - 86400000 )); window=$(( now - 30 * 86400000 ))
@@ -59,9 +95,9 @@ libcheck_summary() {
   printf '%s\n' "$recent" | jq -s \
     --argjson at "$now" --argjson since "$since" --argjson asked "$(( asked * 1000 ))" \
     --argjson total "$total" --argjson full "$full" --argjson swept "$swept" --argjson due "$due" \
-    --argjson night "$lastnight" --argjson degraded "$degraded" --argjson last "$last" \
+    --argjson night "$lastnight" --argjson degraded "$degraded" --argjson last "$last" --argjson parked "$parked" \
     '{at: $at, since: $since, asked: $asked, releases: $total, checked: $full, swept: $swept,
-      due: $due, last_night: $night, degraded: $degraded, last_check: $last,
+      due: $due, last_night: $night, degraded: $degraded, last_check: $last, parked: $parked,
       repairs: map(select(type == "object"))}' >"$out.tmp" 2>>"${LOG:-/dev/null}" && mv -f "$out.tmp" "$out"
 }
 
@@ -81,4 +117,35 @@ check_library() {
     || die "AIOStreams' database couldn't be changed (see $LOG) — nothing else was changed"
   ok "AIOStreams checks every part of all ${n:-0} releases, $(aiostreams_recheck_concurrency) at a time, starting within 5 minutes"
   libcheck_summary || true
+}
+
+# housekeeping — once a day, from host-status: app versions no container uses any more and older
+# than a week (a week's stay, for going back after an update without a download), and Dojo's old
+# build steps. What it freed goes to .state/housekeeping.json (Dojo → Stats → Server).
+housekeeping() {
+  local f="$ROOT/.state/housekeeping.json" now last before after root
+  now=$(date +%s)
+  last=$(jq -r '.at // 0' "$f" 2>/dev/null || echo 0); [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  (( now - last >= 86400 )) || return 0
+  command -v docker >/dev/null || return 0
+  root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null) || return 0
+  before=$(df -k --output=used "$root" 2>/dev/null | tail -n 1 | tr -d ' ')
+  docker image prune -a -f --filter until=168h >>"${LOG:-/dev/null}" 2>&1 || true
+  docker builder prune -f --filter until=168h >>"${LOG:-/dev/null}" 2>&1 || true
+  after=$(df -k --output=used "$root" 2>/dev/null | tail -n 1 | tr -d ' ')
+  [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ ]] || { before=0; after=0; }
+  jq -n --argjson at "$now" --argjson freed "$(( before > after ? (before - after) / 1024 : 0 ))" \
+    '{at: $at, freed_mb: $freed}' >"$f.tmp" && mv -f "$f.tmp" "$f"
+}
+
+# libcheck_schema — the columns of AIOStreams' library table this file reads and writes. Prints the
+# missing ones; doctor fails on any, so an AIOStreams version that renames one doesn't pass the bot.
+LIBCHECK_COLUMNS="nzb_hash name status origin nzb_url added_at last_checked_at next_check_at check_count arr_link protected"
+libcheck_schema() {
+  local db have c miss=()
+  db=$(libcheck_db) || return 0
+  have=" $(libcheck_q "$db" "SELECT name FROM pragma_table_info('usenet_library')" | tr '\n' ' ') "
+  [[ "$have" == "  " ]] && { printf 'usenet_library'; return 0; }
+  for c in $LIBCHECK_COLUMNS; do [[ "$have" == *" $c "* ]] || miss+=("$c"); done
+  printf '%s' "${miss[*]}"
 }

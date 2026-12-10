@@ -30,7 +30,7 @@ import history
 import push
 from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
                     backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
-                    host_status, list_backups, parallel, setup_mode)
+                    check, host_status, key_for, list_backups, parallel, setup_mode)
 from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports
 from stack import _core, arr_link, compute_stack, is_play, src_link, ts
 import sysstats
@@ -1282,6 +1282,40 @@ def aio_get(path, env):
     return None
 
 
+def aio_library(env, statuses, sort="added", cap=5000):
+    """The releases Sonarr/Radarr took from AIOStreams in these statuses (available, degraded,
+    failed), as AIOStreams' own entries: nzbHash, name, status, nzoId, nzbUrl, addedAt. None when
+    AIOStreams doesn't answer. 2.39 moved the list to /engine/library (200 a page, its states
+    renamed: available → ready); older versions answer at /usenet/library."""
+    state = {"available": "ready"}
+    out, offset = [], 0
+    while offset < cap:
+        d = aio_get(f"/engine/library?kind=usenet&origins=arr&states={','.join(state.get(x, x) for x in statuses)}"
+                    f"&sort={sort}&limit=200&offset={offset}", env)
+        if d is None:
+            if offset:
+                return None
+            break
+        items = d.get("items") or []
+        out += [i.get("usenet") or {} for i in items]
+        offset += len(items)
+        if not items or offset >= (d.get("total") or 0):
+            return out
+    if offset:
+        return out
+    out, offset = [], 0      # AIOStreams before 2.39
+    while offset < cap:
+        d = aio_get(f"/usenet/library?origin=sabnzbd&statuses={','.join(statuses)}&sort={sort}&limit=500&offset={offset}", env)
+        if d is None:
+            return None
+        entries = d.get("entries") or []
+        out += entries
+        offset += len(entries)
+        if not entries or offset >= (d.get("total") or 0):
+            break
+    return out
+
+
 def iso_since(hours):
     return datetime.fromtimestamp(time.time() - hours * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1829,23 +1863,17 @@ def aio_grabs_by_indexer(env):
             if _core(u):
                 by_core.setdefault(_core(u), n)
     out = []
-    offset = 0
-    while offset < 5000:
-        d = aio_get(f"/usenet/library?origin=sabnzbd&statuses=available,degraded,failed&limit=500&offset={offset}", env)
-        if d is None:
-            return None
-        entries = d.get("entries") or []
-        for e in entries:
-            url = e.get("nzbUrl") or ""
-            m = re.match(r"https?://[^/]+/(\d+)/download", url)
-            name = names.get(m.group(1)) if m else None
-            if not name:   # a link straight to the indexer: match its address
-                name = by_core.get(_core(url))
-            out.append({"indexer": (name or "").lower(), "status": e.get("status"), "added": ts(e.get("addedAt")),
-                        "nzo": e.get("nzoId"), "name": e.get("name") or ""})
-        offset += len(entries)
-        if not entries or offset >= (d.get("total") or 0):
-            break
+    entries = aio_library(env, ("available", "degraded", "failed"))
+    if entries is None:
+        return None
+    for e in entries:
+        url = e.get("nzbUrl") or ""
+        m = re.match(r"https?://[^/]+/(\d+)/download", url)
+        name = names.get(m.group(1)) if m else None
+        if not name:   # a link straight to the indexer: match its address
+            name = by_core.get(_core(url))
+        out.append({"indexer": (name or "").lower(), "status": e.get("status"), "added": ts(e.get("addedAt")),
+                    "nzo": e.get("nzoId"), "name": e.get("name") or ""})
     return out
 
 
@@ -1971,11 +1999,11 @@ def collect_library(env):
     plays = None
     problems, entries = {}, []
     for st in ("degraded", "failed"):
-        d = aio_get(f"/usenet/library?origin=sabnzbd&statuses={st}&limit=500&sort=activity", env)
-        if d is None:
+        got = aio_library(env, (st,), sort="activity", cap=1000)
+        if got is None:
             problems = None
             break
-        for e in d.get("entries") or []:
+        for e in got:
             hit = {"status": st, "nzo": e.get("nzoId") or e.get("nzbHash"), "used": False}
             entries.append(hit)
             for k in (e.get("nzbHash"), e.get("nzoId"), e.get("name")):
@@ -2283,9 +2311,62 @@ def service_worker():
     return r
 
 
+# Every address of another app that Dojo and ninjarr read from, tried as it is used. An update
+# that moves or drops one breaks a page quietly (AIOStreams 2.39 moved its library list, and Dojo
+# said "AIOStreams didn't answer"), so ./bootstrap.sh doctor asks this, and the nightly version bot
+# runs doctor on every new version: a version that moves one doesn't pass. Only what Dojo reads
+# without an id; setup's own calls already run in the bot's full install.
+CONTRACT = {
+    "sonarr": ["/api/v3/health", "/api/v3/series", "/api/v3/rootfolder", "/api/v3/qualityprofile", "/api/v3/downloadclient",
+               "/api/v3/queue?pageSize=1", "/api/v3/history?pageSize=1", "/api/v3/history/since?date=2000-01-01T00:00:00Z",
+               "/api/v3/wanted/missing?pageSize=1"],
+    "radarr": ["/api/v3/health", "/api/v3/movie", "/api/v3/rootfolder", "/api/v3/qualityprofile", "/api/v3/downloadclient",
+               "/api/v3/queue?pageSize=1", "/api/v3/history?pageSize=1", "/api/v3/history/since?date=2000-01-01T00:00:00Z"],
+    "prowlarr": ["/api/v1/indexer", "/api/v1/indexerstatus"],
+    "bazarr": ["/api/system/settings"],
+    "emby": ["/emby/System/Info", "/emby/System/Info/Public", "/emby/System/Configuration",
+             "/emby/System/Configuration/encoding", "/emby/System/Configuration/livetv", "/emby/Users",
+             "/emby/Sessions", "/emby/Library/VirtualFolders", "/emby/System/ActivityLog/Entries?StartIndex=0&Limit=1",
+             "/emby/LiveTv/Channels?Limit=1"],
+    "seerr": ["/api/v1/settings/public", "/api/v1/request?take=1&skip=0&sort=added"],
+    "aiostreams": ["/engine/status", "/engine/library?kind=usenet&origins=arr&states=ready&limit=1", "/usenet/stats?window=24h"],
+}
+
+
+def api_contract(env):
+    """One check per app: each address in CONTRACT answers with JSON. A missing one is named."""
+    def one(app_, path):
+        try:
+            if app_ == "aiostreams":
+                if _aio["s"] is None:
+                    return "can't sign in"
+                r = _aio["s"].get(APPS["aiostreams"] + "/api/v1/dashboard" + path, timeout=30, allow_redirects=False)
+            else:
+                r = call(app_, path, env, timeout=30)
+            if not r.ok:
+                return f"HTTP {r.status_code}"
+            r.json()
+            return None
+        except ValueError:
+            return "not JSON"
+        except requests.RequestException as e:
+            return type(e).__name__
+    out = []
+    aio_get("/engine/status", env)          # signs in to AIOStreams once
+    apps = [a for a in CONTRACT if a != "seerr" or key_for("seerr", env)]
+    got = parallel({a: (lambda a=a: [(p, one(a, p)) for p in CONTRACT[a]]) for a in apps})
+    for a in apps:
+        bad = [f"{p.split('?')[0]} ({why})" for p, why in got[a] if why]
+        out.append(check("Addresses ninjarr uses", sysstats.nice(a), "fail" if bad else "ok",
+                         f"{len(CONTRACT[a]) - len(bad)} of {len(CONTRACT[a])} answer"
+                         + (f"; gone or changed: {', '.join(bad)}" if bad else "")))
+    return out
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["checks"]:
     # ./bootstrap.sh doctor asks this, so the terminal and Dojo check the apps the same way
-    print(json.dumps(health_checks(env_read())))
+    _env = env_read()
+    print(json.dumps(health_checks(_env) + api_contract(_env)))
     sys.exit(0)
 
 if __name__ == "__main__":
