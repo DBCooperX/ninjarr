@@ -90,13 +90,17 @@ arr_download_handling() {
 
 # Propers/repacks must not outrank the language score: an English PROPER would otherwise beat
 # a release in the preferred language. Renaming on, so files get clean names.
+# Sonarr only: episodes whose title is still TBA import right away. Otherwise Sonarr holds them
+# in the queue and probes the file through usenet every minute until the title arrives (an
+# 881 MB episode was read 2.4 GB over 6 h). Emby shows the real title from its own metadata.
 arr_media_management() { # arr_media_management RENAME_FIELD
   local cur payload
   cur=$(api GET "$BASE/config/mediamanagement") || return 1
-  payload=$(jq -c '.downloadPropersAndRepacks = "doNotPrefer"' <<<"$cur")
+  payload=$(jq -c '.downloadPropersAndRepacks = "doNotPrefer"
+    | if has("episodeTitleRequired") then .episodeTitleRequired = "never" else . end' <<<"$cur")
   if [[ "$(jq -c . <<<"$cur")" != "$payload" ]]; then
     api PUT "$BASE/config/mediamanagement/$(jq -r .id <<<"$cur")" "$payload" >/dev/null \
-      && ok "$APP_NAME: propers/repacks don't outrank the score" || warn "$APP_NAME: media management failed — see log"
+      && ok "$APP_NAME: propers/repacks don't outrank the score; TBA titles import" || warn "$APP_NAME: media management failed — see log"
   fi
   cur=$(api GET "$BASE/config/naming") || return 1
   payload=$(jq -c --arg f "$1" '.[$f] = true' <<<"$cur")
