@@ -8,7 +8,7 @@
 # timer (every 5 minutes) a few library files at a time get a quick read at the start, the middle
 # and the end (1 MB each; an MKV's end is taken from its header, as AIOStreams can report it
 # bigger than it is). AIOStreams' newer engine serves a gap as zeros instead of ending the
-# file, so a read that's mostly zeros counts too. A file that stops early, on two looks at least
+# file, so a solid block of zeros (256 KB or more) counts too. A file that stops early, on two looks at least
 # 10 minutes apart, is replaced: its release is marked failed in Sonarr/Radarr (which blocklists
 # it), the file leaves the library and a search for another release starts. Every file is looked
 # at again after 30 days, or right after "Check whole library" (lib/libcheck.sh).
@@ -73,6 +73,20 @@ cut_mkv_end() {
   (( open )) || printf '%s' $(( p + n + v ))
 }
 
+# cut_zero_run FILE — 0 when FILE (a 1 MB read) holds a solid block of 256 KB or more of zeros:
+# what AIOStreams serves for a missing piece. Video has plenty of zero bytes scattered through it
+# (a good episode's last MB was 82% zeros, without a single 4 KB run), so counting them misleads.
+cut_zero_run() {
+  local k run=0 n
+  for (( k = 0; k < 16; k++ )); do
+    n=$(dd if="$1" bs=65536 skip="$k" count=1 status=none 2>/dev/null | tr -d '\0' | wc -c)
+    if (( n == 0 )) && [[ $(dd if="$1" bs=65536 skip="$k" count=1 status=none 2>/dev/null | wc -c) -eq 65536 ]]; then
+      run=$((run + 1)); (( run >= 4 )) && return 0
+    else run=0; fi
+  done
+  return 1
+}
+
 cut_probe() {
   local f=$1 s mb o n z buf e
   s=$(stat -Lc %s "$f" 2>/dev/null) || return 2
@@ -89,8 +103,7 @@ cut_probe() {
       (( o == 0 )) && return 2          # not even the start: AIOStreams trouble, not this file
       return 1
     fi
-    z=$(tr -cd '\0' <"$buf" | wc -c)
-    if (( n >= 65536 && z * 2 >= n )); then rm -f "$buf"; return 1; fi
+    if (( n >= 262144 )) && cut_zero_run "$buf"; then rm -f "$buf"; return 1; fi
   done
   rm -f "$buf"
   return 0
