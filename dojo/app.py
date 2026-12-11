@@ -269,7 +269,9 @@ def queue_job(line):
                        or cmd[0] == "try-version" and len(cmd) == 3 and cmd[1] in UPSTREAM and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", cmd[2])
                        or cmd[0] == "revert-version" and len(cmd) == 2 and cmd[1] in UPSTREAM
                        or cmd[0] in ("replace-file", "keep-file") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{12}", cmd[1])
-                       or cmd[0] in ("report-replace", "report-dismiss") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{16}", cmd[1])):
+                       or cmd[0] in ("report-replace", "report-dismiss") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{16}", cmd[1])
+                       or cmd[0] == "debug" and len(cmd) == 3 and re.fullmatch(r"[A-Za-z0-9.]{1,100}", cmd[1])
+                       and cmd[2] in ("24", "72", "168")):
         raise ValueError("not a job Dojo can ask for")
     if running_job():
         raise RuntimeError("another job is still running. Try again when it's done.")

@@ -2,6 +2,7 @@
 # ninjarr — debug: everything every app says about one title, in one paste.
 #
 #   sudo ./bootstrap.sh debug "Firefly Wedding S01E10" [HOURS]
+#   or Dojo → System → Maintenance → "Look into one movie or episode" (job: debug Words.Joined HOURS)
 #
 # Looks through the last HOURS (default 24) for the title, written with spaces, dots, dashes or
 # underscores alike, case ignored:

@@ -192,7 +192,7 @@ async function watchJobs() {
   pill.hidden = !live;
   if (live) { S.lastJob = live.id; $("#jobpilltext").textContent = jobLabel(live.cmd) + "…"; }
 }
-const jobLabel = c => ({ apply: "Applying settings", reboot: "Restarting the server", wire: "Re-applying settings", update: "Updating", backup: "Backing up", doctor: "Running the full check", "fix-imports": "Fixing stuck imports", "check-library": "Checking the whole library", "replace-file": "Replacing a file", "keep-file": "Keeping a file", "drive-finish": "Connecting Google Drive", "restore-drive": "Restoring from Google Drive" })[c.split(" ")[0]]
+const jobLabel = c => ({ apply: "Applying settings", reboot: "Restarting the server", wire: "Re-applying settings", update: "Updating", backup: "Backing up", doctor: "Running the full check", "fix-imports": "Fixing stuck imports", "check-library": "Checking the whole library", "replace-file": "Replacing a file", "keep-file": "Keeping a file", "drive-finish": "Connecting Google Drive", "restore-drive": "Restoring from Google Drive", debug: "Gathering every app's logs on a title" })[c.split(" ")[0]]
   || (c.startsWith("restart") ? `Restarting ${c.split(" ")[1]}` : c.startsWith("restore") ? "Restoring"
     : c.startsWith("try-version") ? `Trying ${APPNAME[c.split(" ")[1]] || c.split(" ")[1]} ${c.split(" ")[2]}`
     : c.startsWith("revert-version") ? `Going back to the previous ${APPNAME[c.split(" ")[1]] || c.split(" ")[1]}` : c);
@@ -297,6 +297,7 @@ function openJob(id, title, onDone) {
   };
   jobPoll = setInterval(tick, 1000); tick();
   $("#jobclose").onclick = () => { clearInterval(jobPoll); dlg.close(); watchJobs(); };
+  $("#jobcopy").onclick = async () => toast(await copyText(log.textContent) ? "Copied." : "Your browser didn't allow copying.", "ok");
   if (!dlg.open) dlg.showModal();
 }
 
@@ -1904,11 +1905,26 @@ async function pageSystem() {
       : `<div class="empty"><h3>No backups yet</h3><p>Make the first one now. After that, one is made every night.</p></div>`}
     ${drivePanel(dr, b.drive_auth)}`)}
 
-    ${fold("system.maintenance", "Maintenance", "re-apply settings, full check, restart", `<div class="panel" style="margin-top:12px">
+    ${fold("system.maintenance", "Maintenance", "re-apply settings, full check, look into a title, restart", `<div class="panel" style="margin-top:12px">
       <div class="task"><div><h3>Re-apply all settings</h3><p>Writes your ninjarr settings into every app again. Safe to run any time; it fixes most problems caused by a setting changed by hand inside an app.</p></div><div class="actions"><button class="btn" data-job="wire">Re-apply</button></div></div>
       <div class="task"><div><h3>Run the full check</h3><p>Tests every app and the connections between them, and shows the log. The same as <code>./bootstrap.sh doctor</code> on the server.</p></div><div class="actions"><button class="btn" data-job="doctor">Run</button></div></div>
+      <div class="task"><div><h3>Look into one movie or episode</h3><p>Gathers what every app logged about it (Sonarr, Radarr, AIOStreams, Emby, Bazarr and ninjarr's own checks) into one report, with passwords, keys and addresses blanked out. Copy it into a bug report or a chat. The same as <code>./bootstrap.sh debug</code> on the server.</p>
+        <div class="debugask"><input type="text" id="debugtitle" maxlength="100" placeholder="Show S01E02, or a movie's name" aria-label="Movie or episode">
+        <select id="debughours" aria-label="How far back"><option value="24">last 24 hours</option><option value="72">last 3 days</option><option value="168">last 7 days</option></select></div></div>
+        <div class="actions"><button class="btn" id="debuggo">Look into it</button></div></div>
       <div class="task"><div><h3>Restart the server</h3><p>Turns the whole server off and on again, like a reboot. Everything stops for about a minute, including anything playing, then the apps and Dojo come back by themselves. Try it when the server seems slow or stuck.</p></div><div class="actions"><button class="btn" data-job="reboot">Restart</button></div></div>
     </div>`)}`;
+  const dbg = el.querySelector("#debuggo");
+  if (dbg) {
+    const goDebug = () => {
+      // the host takes letters and digits only; any other mark between words matches anything
+      const words = (el.querySelector("#debugtitle").value.match(/[A-Za-z0-9]+/g) || []).join(".").slice(0, 100);
+      if (!words) { toast("Type a show with its episode (Show S01E02) or a movie's name.", "fail"); return; }
+      runJob(`debug ${words} ${el.querySelector("#debughours").value}`);
+    };
+    dbg.onclick = goDebug;
+    el.querySelector("#debugtitle").onkeydown = e => { if (e.key === "Enter") goDebug(); };
+  }
   el.querySelectorAll("[data-job]").forEach(x => x.onclick = async () => {
     if (x.dataset.job === "update" && upd === true && v.news) {
       const n = v.news, to = n.version && n.version !== v.ninjarr ? ` to ${n.version}` : "";

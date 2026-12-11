@@ -35,6 +35,9 @@ job_command() { # job_command LINE — prints the bootstrap.sh arguments for an 
     report-replace|report-dismiss)
       # a viewer's problem report that waits for you, by its id (.state/reports/out/<id>.json)
       [[ -z "${arg2:-}" && "${arg:-}" =~ ^[0-9a-f]{16}$ ]] && echo "$cmd $arg" ;;
+    debug)
+      # every app's logs on one title (lib/debug.sh): its words joined by dots, and how many hours back
+      [[ "${arg:-}" =~ ^[A-Za-z0-9.]{1,100}$ && "${arg2:-}" =~ ^(24|72|168)$ ]] && echo "debug $arg $arg2" ;;
     settings) [[ -z "${arg:-}" ]] && echo settings ;;
     *) return 1 ;;
   esac
