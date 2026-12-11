@@ -264,7 +264,8 @@ def queue_job(line):
                        or cmd[0] in ("restore", "delete-backup") and len(cmd) == 2 and BACKUP_NAME.match(cmd[1])
                        or cmd[0] == "restore-drive" and len(cmd) == 2 and DRIVE_NAME.match(cmd[1])
                        or cmd[0] == "try-version" and len(cmd) == 3 and cmd[1] in UPSTREAM and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", cmd[2])
-                       or cmd[0] == "revert-version" and len(cmd) == 2 and cmd[1] in UPSTREAM):
+                       or cmd[0] == "revert-version" and len(cmd) == 2 and cmd[1] in UPSTREAM
+                       or cmd[0] in ("replace-file", "keep-file") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{12}", cmd[1])):
         raise ValueError("not a job Dojo can ask for")
     if running_job():
         raise RuntimeError("another job is still running. Try again when it's done.")
@@ -775,6 +776,13 @@ def api_filecheck():
     for r in (ln.split("\t", 1) for ln in _state_lines("cutcheck.suspect")):
         if len(r) == 2 and r[0].isdigit():
             waiting.append({"since": int(r[0]), "file": r[1].rsplit("/", 1)[-1]})
+    review = []   # stopped early on two looks: waits for Replace or Keep
+    for r in (ln.split("\t") for ln in _state_lines("cutcheck.review")):
+        if len(r) == 4 and r[0].isdigit() and re.fullmatch(r"[0-9a-f]{12}", r[1]):
+            parts = r[2].split("/library/", 1)[-1].split("/")
+            review.append({"at": int(r[0]), "id": r[1], "file": parts[-1],
+                           "app": "radarr" if parts[0] == "movies" else "sonarr",
+                           "title": parts[1] if len(parts) > 2 else parts[-1]})
     days = {}
     for r in (ln.split("\t") for ln in _state_lines("cutcheck.days")):
         if len(r) == 3 and r[1].isdigit() and r[2].isdigit():
@@ -782,6 +790,7 @@ def api_filecheck():
     today = date.today()
     span = [today - timedelta(days=i) for i in range(29, -1, -1)]
     return jsonify(summary=summary, waiting=sorted(waiting, key=lambda w: w["since"]),
+                   review=sorted(review, key=lambda w: -w["at"]),
                    aio=library_check(),
                    events=cutcheck_entries(30),
                    labels=[f"{d.day} {d.strftime('%b')}" for d in span],

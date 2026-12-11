@@ -29,6 +29,9 @@ job_command() { # job_command LINE — prints the bootstrap.sh arguments for an 
     restore-drive)
       # one of ninjarr's backups on Google Drive, by name
       [[ -z "${arg2:-}" && "${arg:-}" =~ $DRIVE_NAME_RE ]] && echo "restore-drive $arg" ;;
+    replace-file|keep-file)
+      # a file the quick read suspects, by its short id from .state/cutcheck.review
+      [[ -z "${arg2:-}" && "${arg:-}" =~ ^[0-9a-f]{12}$ ]] && echo "$cmd $arg" ;;
     settings) [[ -z "${arg:-}" ]] && echo settings ;;
     *) return 1 ;;
   esac

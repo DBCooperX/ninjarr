@@ -9,15 +9,18 @@
 # and the end (1 MB each; an MKV's end is taken from its header, as AIOStreams can report it
 # bigger than it is). AIOStreams' newer engine serves a gap as zeros instead of ending the
 # file, so a solid block of zeros (256 KB or more) counts too. A file that stops early, on two looks at least
-# 10 minutes apart, is replaced: its release is marked failed in Sonarr/Radarr (which blocklists
-# it), the file leaves the library and a search for another release starts. Every file is looked
-# at again after 30 days, or right after "Check whole library" (lib/libcheck.sh).
+# 10 minutes apart, waits for you on Dojo → Stats → Files: a quick read can be wrong (good video holds
+# zeros too), so it replaces nothing on its own. "Replace" (job replace-file) marks its release
+# failed in Sonarr/Radarr (which blocklists it), takes the file out of the library and searches for
+# another release; "Keep" (job keep-file) leaves it be. Every file is looked at again after 30 days,
+# or right after "Check whole library" (lib/libcheck.sh).
 #
-# .state/cutcheck.checked  at<TAB>ok|unreadable|replaced|manual<TAB>path<TAB>target
+# .state/cutcheck.checked  at<TAB>ok|unreadable|review|replaced|manual<TAB>path<TAB>target
 #                          (library links looked at, with where each pointed: a link that points
 #                          somewhere else now — a replaced file under the same name — is looked at
 #                          again; unreadable: again in a day)
 # .state/cutcheck.suspect  first-at<TAB>path   (stopped early once, looked at again before replacing)
+# .state/cutcheck.review   at<TAB>id<TAB>path<TAB>target   (stopped early on two looks; waits for you)
 # .state/cutcheck.failed   app grabId   (grabs marked failed, so a season pack is marked once)
 # .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file   (for Dojo, 30 days)
 # .state/cutcheck.days     day<TAB>checked<TAB>stopped-early   (for Dojo, 30 days)
@@ -30,8 +33,8 @@
 # passes; the quick read rarely lands on so small a hole. But when someone plays it, AIOStreams
 # logs "hole fill serves damage as it is from N … bad element id … 000…" — with the file's size,
 # not its name. ninjarr reads that log every 5 minutes, finds the library file of that size,
-# reads 4 KB at N, and if that's all zeros, looks again 10 minutes later and replaces it like a
-# file that stops early.
+# reads the bytes at M, and if they're still zeros, looks again 10 minutes later and replaces it like a
+# file that stops early, on its own: zeros that broke a playback are damage for sure.
 
 CUTCHECK_PASS=40         # files looked at per 5-minute pass
 CUTCHECK_PER_RUN=$CUTCHECK_PASS
@@ -117,8 +120,8 @@ cut_log() { # cut_log APP replaced|manual TITLE FILE [playback] — playback: fo
   mv -f "$f.tmp" "$f"
 }
 
-cut_replaced_today() {
-  awk -F'\t' -v c="$(( $(date +%s) - 86400 ))" '$1 >= c && $3 == "replaced" && !seen[$4]++' "$ROOT/.state/cutcheck.tsv" 2>/dev/null | wc -l
+cut_replaced_today() { # cut_replaced_today [playback] — releases replaced in 24 h (only the watcher's)
+  awk -F'\t' -v c="$(( $(date +%s) - 86400 ))" -v by="${1:-}" '$1 >= c && $3 == "replaced" && (by == "" || $6 == by) && !seen[$4]++' "$ROOT/.state/cutcheck.tsv" 2>/dev/null | wc -l
 }
 
 # cut_replace LINK — prints "replaced|manual|gone<TAB>title<TAB>app"; fails when the app can't be asked
@@ -168,12 +171,16 @@ cut_replace() {
   printf 'replaced\t%s\t%s\n' "$title" "$app"
 }
 
-# cut_suspects — looks again at the files that stopped early once; replaces the ones that still do
+# cut_id LINK — a short name for a library link, for Dojo's buttons
+cut_id() { printf '%s' "$1" | sha1sum | cut -c1-12; }
+
+# cut_suspects — looks again at the files that stopped early once; the ones that still do wait for you
 cut_suspects() {
-  local sus="$ROOT/.state/cutcheck.suspect" chk="$ROOT/.state/cutcheck.checked" now first link f r out state title app tgt
+  local sus="$ROOT/.state/cutcheck.suspect" chk="$ROOT/.state/cutcheck.checked" rev="$ROOT/.state/cutcheck.review"
+  local now first link f r tgt id
   [[ -s "$sus" ]] || return 0
   now=$(date +%s)
-  local keep="" done_=""
+  local keep="" done_="" add=""
   while IFS=$'\t' read -r first link <&3; do
     [[ -n "$link" && -L "$link" ]] || continue
     f=$(cut_target "$link") || continue
@@ -184,23 +191,65 @@ cut_suspects() {
       0) done_+="$now"$'\t'ok$'\t'"$link"$'\t'"$tgt"$'\n'; cut_say "${link##*/}: plays to the end now" ok ;;
       2) keep+="$first"$'\t'"$link"$'\n' ;;
       1)
-        if [[ -n "${CUT_DRYRUN:-}" ]]; then cut_say "${link##*/}: stops early — would be replaced" warn; keep+="$first"$'\t'"$link"$'\n'; continue; fi
-        if (( $(cut_replaced_today) >= CUTCHECK_MAX_DAY )); then
-          keep+="$first"$'\t'"$link"$'\n'; cut_say "${link##*/}: stops early — enough replaced today, tomorrow" warn; continue
-        fi
-        out=$(cut_replace "$link") || { keep+="$first"$'\t'"$link"$'\n'; continue; }
-        IFS=$'\t' read -r state title app <<<"$out"
-        # under this target only: the copy that replaces it comes under the same name, and is looked at
-        done_+="$now"$'\t'"$state"$'\t'"$link"$'\t'"$tgt"$'\n'
-        case $state in
-          replaced) cut_log "$app" replaced "$title" "${link##*/}"; cut_say "${title}: stops early — blocklisted, ${app^} searches for another release" ok ;;
-          manual)   cut_log "$app" manual "$title" "${link##*/}"; cut_say "${title}: stops early, but ${app^} doesn't know which download it came from — replace it there" warn ;;
-        esac ;;
+        if [[ -n "${CUT_DRYRUN:-}" ]]; then cut_say "${link##*/}: stops early" warn; keep+="$first"$'\t'"$link"$'\n'; continue; fi
+        id=$(cut_id "$link")
+        grep -qs "^[0-9]*"$'\t'"$id"$'\t' "$rev" || add+="$now"$'\t'"$id"$'\t'"$link"$'\t'"$tgt"$'\n'
+        done_+="$now"$'\t'review$'\t'"$link"$'\t'"$tgt"$'\n'
+        cut_say "${link##*/}: stops early — waits for you on Dojo → Stats → Files" warn ;;
     esac
   done 3<"$sus"
   [[ -n "${CUT_DRYRUN:-}" ]] && return 0
   printf '%s' "$keep" >"$sus.tmp"; mv -f "$sus.tmp" "$sus"
   printf '%s' "$done_" >>"$chk"
+  printf '%s' "$add" >>"$rev"
+}
+
+# cut_review_prune — files that wait for you, minus the ones gone or replaced meanwhile
+cut_review_prune() {
+  local rev="$ROOT/.state/cutcheck.review" at id link tgt keep=""
+  [[ -s "$rev" ]] || return 0
+  while IFS=$'\t' read -r at id link tgt; do
+    [[ -L "$link" && "$(readlink "$link")" == "$tgt" ]] && keep+="$at"$'\t'"$id"$'\t'"$link"$'\t'"$tgt"$'\n'
+  done <"$rev"
+  printf '%s' "$keep" >"$rev.tmp"; mv -f "$rev.tmp" "$rev"
+}
+
+# cut_review_take ID — prints "path<TAB>target" of a file that waits for you, and takes it off the list
+cut_review_take() {
+  local rev="$ROOT/.state/cutcheck.review" at id link tgt hit="" keep=""
+  [[ "$1" =~ ^[0-9a-f]{12}$ && -s "$rev" ]] || return 1
+  while IFS=$'\t' read -r at id link tgt; do
+    if [[ "$id" == "$1" && -z "$hit" ]]; then hit="$link"$'\t'"$tgt"; else keep+="$at"$'\t'"$id"$'\t'"$link"$'\t'"$tgt"$'\n'; fi
+  done <"$rev"
+  [[ -n "$hit" ]] || return 1
+  printf '%s' "$keep" >"$rev.tmp"; mv -f "$rev.tmp" "$rev"
+  printf '%s\n' "$hit"
+}
+
+# replace-file ID — Dojo's "Replace": blocklists the release of a file that waits for you, searches again
+replace_file() {
+  local hit link tgt out state title app now
+  hit=$(cut_review_take "${1:-}") || die "that file isn't waiting for you any more — reload the page"
+  IFS=$'\t' read -r link tgt <<<"$hit"
+  if [[ ! -L "$link" || "$(readlink "$link")" != "$tgt" ]]; then ok "${link##*/} was replaced meanwhile — nothing to do"; return 0; fi
+  out=$(cut_replace "$link") || { printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$(cut_id "$link")" "$link" "$tgt" >>"$ROOT/.state/cutcheck.review"; die "Sonarr or Radarr didn't answer — try again in a minute"; }
+  IFS=$'\t' read -r state title app <<<"$out"
+  now=$(date +%s)
+  printf '%s\t%s\t%s\t%s\n' "$now" "$state" "$link" "$tgt" >>"$ROOT/.state/cutcheck.checked"
+  case $state in
+    replaced) cut_log "$app" replaced "$title" "${link##*/}"; ok "${title}: blocklisted, ${app^} searches for another release" ;;
+    manual)   cut_log "$app" manual "$title" "${link##*/}"; warn "${title}: ${app^} doesn't know which download it came from — pick another release there with Interactive Search" ;;
+    gone)     ok "${link##*/} isn't in ${app^} any more — nothing to do" ;;
+  esac
+}
+
+# keep-file ID — Dojo's "Keep": the file stays and counts as fine (looked at again in 30 days)
+keep_file() {
+  local hit link tgt
+  hit=$(cut_review_take "${1:-}") || die "that file isn't waiting for you any more — reload the page"
+  IFS=$'\t' read -r link tgt <<<"$hit"
+  printf '%s\tok\t%s\t%s\n' "$(date +%s)" "$link" "$tgt" >>"$ROOT/.state/cutcheck.checked"
+  ok "${link##*/} stays"
 }
 
 # cut_since NOW — looks older than this count as not looked at: 30 days, or since the last
@@ -268,35 +317,40 @@ cut_days() {
 # cut_summary PROBED CUT SECONDS BRAKE — the numbers Dojo shows
 cut_summary() {
   local f="$ROOT/.state/cutcheck.json" chk="$ROOT/.state/cutcheck.checked" sus="$ROOT/.state/cutcheck.suspect"
-  local now total ok bad waiting brake_at=0
+  local now total ok bad waiting review brake_at=0
   now=$(date +%s)
   total=$(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null \
             | grep -Eic '\.(mkv|mp4|m4v|avi|ts|m2ts|wmv|mov)$' || true)
   # looked at and fine, as each link points now (since the last "Check whole library", if that's later)
   ok=$(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l -printf '%p\t%l\n' 2>/dev/null \
-         | awk -F'\t' -v ck="$chk" -v c="$(CUTCHECK_SKIP="" cut_since "$now")" 'FILENAME == ck { if ($2 != "unreadable" && $1 >= c) good[$3 "\t" $4] = 1; next } ($0 in good)' "$chk" - | wc -l)
+         | awk -F'\t' -v ck="$chk" -v c="$(CUTCHECK_SKIP="" cut_since "$now")" 'FILENAME == ck { if ($2 != "unreadable" && $2 != "review" && $1 >= c) good[$3 "\t" $4] = 1; else if ($2 == "review") delete good[$3 "\t" $4]; next } ($0 in good)' "$chk" - | wc -l)
   bad=$(awk -F'\t' -v d="$((now - 86400))" '$2 == "unreadable" && $1 >= d' "$chk" 2>/dev/null | wc -l)
   waiting=$(grep -c . "$sus" 2>/dev/null || true)
+  review=$(grep -c . "$ROOT/.state/cutcheck.review" 2>/dev/null || true)
   brake_at=$(jq -r '.brake_at // 0' "$f" 2>/dev/null || echo 0)
   (( $4 )) && brake_at=$now
   jq -n --argjson at "$now" --argjson total "${total:-0}" --argjson ok "${ok:-0}" --argjson bad "${bad:-0}" \
-        --argjson waiting "${waiting:-0}" --argjson probed "$1" --argjson cut "$2" --argjson secs "$3" \
+        --argjson waiting "${waiting:-0}" --argjson review "${review:-0}" --argjson probed "$1" --argjson cut "$2" --argjson secs "$3" \
         --argjson brake_at "${brake_at:-0}" --argjson per_run "$CUTCHECK_PASS" --argjson max_day "$CUTCHECK_MAX_DAY" \
-    '{at: $at, library: $total, checked: $ok, unreadable: $bad, waiting: $waiting,
+    '{at: $at, library: $total, checked: $ok, unreadable: $bad, waiting: $waiting, review: $review,
       pass: {files: $probed, stopped: $cut, seconds: $secs}, brake_at: $brake_at, per_run: $per_run, max_day: $max_day}' >"$f.tmp" \
     && mv -f "$f.tmp" "$f"
 }
 
-# cut_zeros FILE OFFSET — 0 when the 4 KB at OFFSET are all zeros (2: couldn't read them)
+# cut_zeros FILE OFFSET [BYTES] — 0 when the BYTES (4096) at OFFSET are all zeros (2: couldn't read them)
 cut_zeros() {
-  local n z
-  n=$(timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count=4096 bs=4096 status=none 2>/dev/null | wc -c) || return 2
-  (( n == 4096 )) || return 2
-  z=$(timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count=4096 bs=4096 status=none 2>/dev/null | tr -d '\0' | wc -c)
+  local n z len=${3:-4096}
+  n=$(timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count="$len" bs=4096 status=none 2>/dev/null | wc -c) || return 2
+  (( n == len )) || return 2
+  z=$(timeout 60 dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count="$len" bs=4096 status=none 2>/dev/null | tr -d '\0' | wc -c)
   (( z == 0 ))
 }
 
-# cut_log_holes — "SIZE OFFSET" for each hole of zeros AIOStreams served since the last read
+# cut_log_holes — "SIZE OFFSET" for each hole of zeros AIOStreams served since the last read. The
+# zeros are where the log says "bad element id at M" (it shows them, 16 | 48 bytes); from "serves
+# damage as it is from N" on, AIOStreams serves the broken bytes as they are, which aren't zeros
+# (Angry Birds: 4 KB at M almost all zeros, at N almost none). OFFSET is M: the 48 bytes there are
+# read again before anything is replaced.
 cut_log_holes() {
   local at="$ROOT/.state/cutcheck.logat" since now
   now=$(date +%s)
@@ -305,7 +359,8 @@ cut_log_holes() {
   command -v docker >/dev/null || return 0
   docker logs aiostreams --since "$since" --until "$now" 2>&1 \
     | grep -oE 'serves damage as it is from [0-9]+: tracker lost the structure; tracker: bad element id at [0-9]+ under \[[0-9]+\.\.Some\([0-9]+\)[^]]*\]: 0{32} \| 0{32}' \
-    | sed -E 's/.*from ([0-9]+):.* under \[[0-9]+\.\.Some\(([0-9]+)\).*/\2 \1/' | sort -u
+    | sed -E 's/.*bad element id at ([0-9]+) under \[[0-9]+\.\.Some\(([0-9]+)\).*/\2 \1/' \
+    | sort -u
   [[ -n "${CUT_DRYRUN:-}" ]] || printf '%s' "$now" >"$at"
 }
 
@@ -342,7 +397,7 @@ cut_holes() {
       while IFS= read -r link; do
         [[ -n "$link" && -z "${known[$link]:-}" ]] || continue
         tgt=$(cut_target "$link") || continue
-        cut_zeros "$tgt" "$off" || continue
+        cut_zeros "$tgt" "$off" 48 || continue
         known[$link]=1
         printf '%s\t%s\t%s\n' "$now" "$link" "$off" >>"$f"
         cut_say "${link##*/}: broke while playing (zeros at $off)" warn
@@ -355,13 +410,13 @@ cut_holes() {
     if (( now - first < CUTCHECK_CONFIRM )); then keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
     (( now - first < 7 * 86400 )) || continue
     tgt=$(cut_target "$link") || continue
-    r=0; cut_zeros "$tgt" "$off" || r=$?
+    r=0; cut_zeros "$tgt" "$off" 48 || r=$?
     case $r in
       1) cut_say "${link##*/}: plays past the bad spot now" ok; continue ;;
       2) keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue ;;
     esac
     if [[ -n "${CUT_DRYRUN:-}" ]]; then cut_say "${link##*/}: broke while playing — would be replaced" warn; keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
-    if (( $(cut_replaced_today) >= CUTCHECK_MAX_DAY )); then keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
+    if (( $(cut_replaced_today playback) >= CUTCHECK_MAX_DAY )); then keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; fi
     out=$(cut_replace "$link") || { keep+="$first"$'\t'"$link"$'\t'"$off"$'\n'; continue; }
     IFS=$'\t' read -r state title app <<<"$out"
     case $state in
@@ -378,13 +433,14 @@ cutcheck() {
   [[ -n "${SONARR_API_KEY:-}${RADARR_API_KEY:-}" ]] || return 0
   [[ -d "$NINJARR_DATA/stream/aiostreams/usenet" ]] || return 0     # AIOStreams' library isn't mounted
   mkdir -p "$ROOT/.state"
+  cut_review_prune || true
   cut_suspects || true
   cut_holes || true
   cut_scan || true
 }
 
-# check-files [--list] — every library file at once, also ones looked at lately (--list: only
-# say which files stop early, change nothing)
+# check-files [--list] — every library file at once, also ones looked at lately; the ones that stop
+# early wait for you in Dojo (--list: only say which, change nothing)
 check_files() {
   [[ -d "$NINJARR_DATA/stream/aiostreams/usenet" ]] || die "AIOStreams' library isn't mounted — is AIOStreams running?"
   mkdir -p "$ROOT/.state"
@@ -393,5 +449,5 @@ check_files() {
   CUT_SAY=1 CUTCHECK_PER_RUN=1000000 CUTCHECK_SECONDS=1000000 CUTCHECK_SKIP=0 cut_scan
   if [[ -n "${CUT_DRYRUN:-}" ]]; then ok "done — nothing was changed"; return 0; fi
   CUT_SAY=1 CUTCHECK_CONFIRM=0 cut_suspects
-  ok "done"
+  ok "done — files that stop early wait for you on Dojo → Stats → Files"
 }
