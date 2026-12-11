@@ -60,3 +60,18 @@ def test_a_season_pack_marked_failed_counts_once_and_only_missing_episodes_wait(
     h = stack.compute_stack(raw(now, sonarr_history=fails + [single], radarr_history=[film]))["healing"]
     assert (h["failed"], h["replaced"], h["waiting_count"]) == (3, 1, 2)
     assert [w["title"] for w in h["waiting"]] == ["Sample Show (2 episodes)"]
+
+
+def test_a_film_with_a_file_is_not_missing_though_radarr_history_leaves_hasfile_out():
+    # Radarr's /history/since names the movie without hasFile: a wrong release (an anime episode
+    # filed as the film) was marked failed after the right copy had already been imported
+    now = time.time()
+    film = {"eventType": "downloadFailed", "downloadId": "m1", "movieId": 103, "date": iso(now - 3600),
+            "movie": {"title": "Sample Film", "titleSlug": "sample-film-103"}}
+    gone = dict(film, downloadId="m2", movieId=104, movie={"title": "Other Film", "titleSlug": "other-film-104"})
+    lib = raw(now)["library"] | {"files": [{"app": "radarr", "owner": 103, "title": "Sample Film", "formats": [], "in_lang": True, "lang_by": "",
+                                               "slug": "sample-film-103", "id": 1, "from": "", "score": 0, "cutoff": 0,
+                                               "release": "", "resolution": 1080}]}
+    h = stack.compute_stack(raw(now, radarr_history=[film, gone], library=lib))["healing"]
+    assert (h["failed"], h["replaced"], h["waiting_count"]) == (2, 1, 1)
+    assert [w["title"] for w in h["waiting"]] == ["Other Film"]

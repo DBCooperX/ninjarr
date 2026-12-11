@@ -504,7 +504,7 @@ async function pageLibrary() {
   S.timers.forEach(clearInterval); S.timers = [];
   el.innerHTML = head() + `<div class="sk-stack">${sk(40, "50%")}${sk(140)}${sk(220)}</div>`; bindHead();
   const load = async () => {
-    const html = await overview();
+    const html = await overview(S.win);
     if (html == null) return;
     stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el);
   };
@@ -593,11 +593,13 @@ function nowPanel(n) {
     ${n.has_backup && n.backup_share_pct >= 15 ? `<p class="note"><span class="meh">${n.backup_share_pct}% of usenet articles come from the backup provider.</span>
  Your main provider is missing more articles than usual.</p>` : ""}`;
 }
-async function overview() {
-  const d = await api(`/api/stack?window=${S.win}`).catch(() => null);
+async function overview(win) {
+  // the window is fixed when the load starts: a Stats page opened meanwhile changes S.win ("90d", "all")
+  if (!["24h", "7d", "30d"].includes(win)) win = "7d";
+  const d = await api(`/api/stack?window=${win}`).catch(() => null);
   if (!d || !d.flow) return `<div class="empty"><h3>Couldn't collect the numbers</h3><p>One of the apps isn't answering. Home shows which.</p></div>`;
   const f = d.flow, L = d.library, H = d.healing;
-  const span = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[S.win];
+  const span = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[win];
   const w = (x, of) => of ? Math.max(2, Math.round(100 * x / of)) : 0;
   const mins = m => m == null ? "–" : m < 2 ? "within a minute" : m < 90 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
   const bar = (label, sub, val, of, cls = "") => `<div class="bar"><span class="label">${label}${sub ? `<small>${sub}</small>` : ""}</span>

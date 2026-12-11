@@ -203,6 +203,9 @@ def compute_stack(raw):
     # (lib/cutcheck.sh), so a release counts once, and only what has no file now is still waiting.
     def item(a, h):
         return ("ep", h.get("episodeId")) if a == "sonarr" else ("mv", h.get("movieId"))
+    # Radarr's history leaves hasFile out of the movie it names (Sonarr's episode has it), so a film
+    # has a file when the library holds one for it
+    movie_files = {f.get("owner") for f in (raw.get("library") or {}).get("files") or [] if f.get("app") == "radarr"}
     came_back = {}
     for a, i in imports:
         came_back[item(a, i)] = max(came_back.get(item(a, i), 0), ts(i.get("date")))
@@ -211,7 +214,8 @@ def compute_stack(raw):
         rel = releases.setdefault((a, h.get("downloadId") or h.get("sourceTitle") or id(h)), set())
         k = item(a, h)
         media = (h.get("episode") if a == "sonarr" else h.get("movie")) or {}
-        if media.get("hasFile") or came_back.get(k, 0) > ts(h.get("date")):
+        has_file = media.get("hasFile") or (a == "radarr" and h.get("movieId") in movie_files)
+        if has_file or came_back.get(k, 0) > ts(h.get("date")):
             continue
         rel.add(k)
         if a == "sonarr":

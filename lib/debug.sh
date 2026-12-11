@@ -81,9 +81,13 @@ dbg_arr() {
       ([.statusMessages[]? | .messages[]?] | unique | map("\n    ! " + .) | join("")) +
       (if .errorMessage then "\n    error: \(.errorMessage)" else "" end) end' <<<"$q" 2>/dev/null \
     || printf '  (could not read the answer)\n'
-  h=$(curl -sS --max-time 20 -H "X-Api-Key: $key" "$base/history?pageSize=300&sortKey=date&sortDirection=descending" 2>/dev/null) || return 0
+  h=$(curl -sS --max-time 20 -H "X-Api-Key: $key" "$base/history?pageSize=500&sortKey=date&sortDirection=descending&includeSeries=true&includeEpisode=true&includeMovie=true" 2>/dev/null) || return 0
   printf '%s history (newest first):\n' "$app"
-  jq -r --arg p "$pat" '[.records[]? | select((.sourceTitle // "") | test($p; "i"))] | .[:15] |
+  # by the release's name, or by the show/film it is filed under (a wrong release keeps its own name)
+  jq -r --arg p "$pat" 'def pad: tostring | if length < 2 then "0" + . else . end;
+      [.records[]? | select(((.sourceTitle // "") | test($p; "i"))
+        or (if .series then "\(.series.title) S\(.episode.seasonNumber // 0 | pad)E\(.episode.episodeNumber // 0 | pad)"
+            elif .movie then "\(.movie.title) \(.movie.year // "")" else "" end | test($p; "i")))] | .[:15] |
       if length == 0 then "  (nothing)" else .[] |
       "  \(.date) \(.eventType) \(.sourceTitle)" +
       (if .data.reason then " — \(.data.reason)" elif .data.message then " — \(.data.message)" else "" end) end' <<<"$h" 2>/dev/null \
@@ -140,7 +144,11 @@ debug_collect() {
     for f in "$ROOT"/.state/cutcheck.{tsv,review,suspect,holes,checked} "$ROOT"/.state/namefix.{tsv,pending} \
              "$ROOT"/.state/libcheck.json "$ROOT/.ninjarr-jobs.log" "$ROOT/.ninjarr-reports.log"; do
       [[ -f "$f" ]] || continue
-      grep -iE -- "$pat" "$f" 2>/dev/null | tail -n 8 | sed "s|^|${f#"$ROOT"/}: |"
+      grep -iE -- "$pat" "$f" 2>/dev/null | tail -n 8 | while IFS= read -r c; do
+        # a line that starts with a time in seconds gets a readable one
+        if [[ "$c" =~ ^([0-9]{10})(.*)$ ]]; then printf -v c '%(%F %H:%M)T%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; fi
+        printf '%s: %s\n' "${f#"$ROOT"/}" "${c//$'\t'/  }"
+      done
     done | dbg_show
     if [[ -d "$ROOT/.state/reports" ]]; then
       dbg_head "Viewer reports"
