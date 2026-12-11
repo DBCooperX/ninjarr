@@ -184,6 +184,7 @@ To restore a copy by hand, download it from the `ninjarr-backups` folder and run
 ```bash
 ./bootstrap.sh              # build, or repair anything that drifted
 ./bootstrap.sh doctor       # check the whole chain (safe to paste into bug reports)
+./bootstrap.sh debug "Show S01E02"   # every app's logs on one title, last 24h (safe to paste)
 ./bootstrap.sh update       # back up, then update
 ./bootstrap.sh wire         # re-apply all settings
 ./bootstrap.sh backup       # back up now

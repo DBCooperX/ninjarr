@@ -9,6 +9,8 @@
 #   ./bootstrap.sh wire         re-apply all settings to the running apps, no pulls/restarts
 #   ./bootstrap.sh update       back up, get the latest ninjarr (git pull), move to its tested versions
 #   ./bootstrap.sh doctor       check the whole chain; the report is safe to paste into a bug report
+#   ./bootstrap.sh debug "T" [H]  everything every app logged about title T in the last H hours (24),
+#                               keys and addresses blanked: safe to paste
 #   ./bootstrap.sh backup       ninjarr.env + app data + library into one file (also runs nightly)
 #   ./bootstrap.sh restore F    rebuild from backup file F — on a fresh VM or over this install
 #                               (F.gpg, a copy from Google Drive, asks for its passphrase)
@@ -24,7 +26,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="1.12.1"
+NINJARR_VERSION="1.13.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -66,6 +68,8 @@ STEP_TOTAL=6
 . "$ROOT/lib/versions.sh"
 # shellcheck source=lib/reports.sh
 . "$ROOT/lib/reports.sh"
+# shellcheck source=lib/debug.sh
+. "$ROOT/lib/debug.sh"
 
 # only the main shell reports — a failing command inside $( ) is handled where it's called
 trap 'rc=$?; (( BASH_SUBSHELL == 0 )) && printf "\n   %s%s%s stopped at line %s (exit %s) — details in %s\n\n" "$R" "$CROSS" "$X" "$LINENO" "$rc" "$LOG"' ERR
@@ -312,6 +316,9 @@ main() {
       env_load || die "no ninjarr.env"
       [[ " $JOB_SERVICES " == *" ${2:-x} "* ]] || die "restart what? one of: $JOB_SERVICES"
       compose restart "$2"; return 0 ;;
+    debug) # debug "TITLE" [HOURS] — every app's logs on one title, safe to paste (lib/debug.sh)
+      LOG=/dev/null; env_load || die "no ninjarr.env here — run ./bootstrap.sh first"
+      debug_title "${2:-}" "${3:-24}"; return 0 ;;
     doctor)
       LOG="$ROOT/.ninjarr-doctor.log"; : >"$LOG"; chmod 600 "$LOG"
       env_load || die "no ninjarr.env here — run ./bootstrap.sh first"

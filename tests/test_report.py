@@ -136,3 +136,8 @@ def test_dojo_reads_reports_and_drops_what_it_does_not_know(tmp_path, monkeypatc
     got = health.viewer_reports(30)
     assert [r["id"] for r in got] == ["3" * 16]
     assert got[0]["findings"] == [{"code": "length_off", "detail": "42/95"}] and got[0]["verdict"] == "ask_admin"
+    assert got[0]["details"] is False
+    dd = tmp_path / "reports" / "details"
+    dd.mkdir()
+    (dd / f"{'3' * 16}.txt").write_text("every app's logs")
+    assert health.viewer_reports(30)[0]["details"] is True

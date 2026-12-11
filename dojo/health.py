@@ -149,7 +149,8 @@ def viewer_reports(days=30):
                     "note": str(r.get("note") or "")[:300], "status": r["status"],
                     "verdict": r.get("verdict") if r.get("verdict") in REPORT_VERDICTS else None, "findings": findings,
                     "replaced_at": r.get("replaced_at") if isinstance(r.get("replaced_at"), int) else None,
-                    "by_admin": r.get("by_admin") is True})
+                    "by_admin": r.get("by_admin") is True,
+                    "details": (STATE / "reports" / "details" / f"{r['id']}.txt").exists()})
     return sorted(out, key=lambda r: -r["at"])
 
 

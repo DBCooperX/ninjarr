@@ -21,6 +21,8 @@
 # .state/reports/queue/<id>   {"action":"check","id":…,"user":…,"item":…,"kind":"stops|language|wrong","note":…}
 #                             {"action":"replace","id":…,"user":…}   (written by the page; read once, then removed)
 # .state/reports/out/<id>.json  the report and its answer (30 days)
+# .state/reports/details/<id>.txt  every app's logs on that title (lib/debug.sh), for Dojo's
+#                             "Copy details"; not in the page's container (30 days)
 
 REPORTS_DIR="$ROOT/.state/reports"
 REPORT_REPLACE_PER_USER=3     # replacements one person can ask for in 24 hours
@@ -305,7 +307,7 @@ run_reports() {
     id=$(jq -r '.id // ""' <<<"$raw"); action=$(jq -r '.action // ""' <<<"$raw")
     [[ "$id" =~ ^[0-9a-f]{16}$ && "$(jq -r '.user // ""' <<<"$raw")" =~ ^[0-9a-f]{32}$ ]] || continue
     case $action in
-      check) report_check "$raw" || true ;;
+      check) report_check "$raw" || true; debug_for_report "$id" || true ;;   # details for you (lib/debug.sh)
       replace)
         # only the person who reported it
         [[ "$(jq -r .user "$REPORTS_DIR/out/$id.json" 2>/dev/null)" == "$(jq -r .user <<<"$raw")" ]] || continue
@@ -314,6 +316,7 @@ run_reports() {
   done
   # answers older than 30 days go
   find "$REPORTS_DIR/out" -maxdepth 1 -name '*.json' -mtime +"$REPORT_KEEP_DAYS" -delete 2>/dev/null || true
+  find "$REPORTS_DIR/details" -maxdepth 1 -name '*.txt' -mtime +"$REPORT_KEEP_DAYS" -delete 2>/dev/null || true
 }
 
 # report-replace|report-dismiss ID — Dojo's buttons for a report that waits for you

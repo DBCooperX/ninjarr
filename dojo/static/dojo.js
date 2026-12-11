@@ -26,6 +26,15 @@ function toast(msg, kind = "ok") {
   $("#toasts").appendChild(t);
   setTimeout(() => t.remove(), kind === "fail" ? 7000 : 4000);
 }
+// copyText TEXT — to the clipboard; Dojo on plain http has no navigator.clipboard, so the old way too
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (_) {}
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch (_) {}
+  ta.remove(); return ok;
+}
 function ask({ title, body, ok = "OK" }) {
   return new Promise(res => {
     const d = $("#askdlg");
@@ -534,6 +543,11 @@ async function pageStats() {
     if (S.stab === "system" || S.stab === "files") bindCharts(el);
     if (S.stab === "files") {
       el.querySelectorAll("[data-job]").forEach(b => b.onclick = () => runJob(b.dataset.job));
+      el.querySelectorAll("[data-details]").forEach(b => b.onclick = async () => {
+        const d = await api(`/api/reports/${b.dataset.details}/details`);
+        if (!d.ok) { toast(d.message || "Couldn't load the details.", "fail"); return; }
+        toast(await copyText(d.text) ? "Copied. Paste it wherever you ask for help." : "Your browser didn't allow copying.", "ok");
+      });
       el.querySelectorAll("[data-qjob]").forEach(b => b.onclick = async () => {
         b.closest("td").querySelectorAll("button").forEach(x => x.disabled = true);
         const done = await quietJob(b.dataset.qjob);
@@ -1000,7 +1014,7 @@ async function fileStats() {
     <p class="lead-s">What the people who watch reported on the Report a problem page, and what ninjarr found when it checked the file.${d.reports_on ? "" : " The page is off now (Settings → Report a problem)."}</p>
     ${reports.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>Title</th><th>Problem</th><th>Found</th><th>Result</th></tr></thead><tbody>
       ${reports.map(r => `<tr><td class="muted">${esc(when(r.at))}<div class="small">${esc(r.name)}</div></td><td title="${esc(r.file)}">${esc(r.title)}${r.note ? `<div class="muted small">“${esc(r.note)}”</div>` : ""}</td>
-        <td class="muted">${KIND[r.kind]}</td><td class="muted">${esc(fact(r)) || "–"}</td><td>${answer(r)}</td></tr>`).join("")}</tbody></table></div>` : ""}`) : "";
+        <td class="muted">${KIND[r.kind]}</td><td class="muted">${esc(fact(r)) || "–"}</td><td>${answer(r)}${r.details ? `<div><button class="btn small" data-details="${esc(r.id)}" title="Every app's logs on this title, keys and addresses blanked out: paste it into a bug report or a chat">Copy details</button></div>` : ""}</td></tr>`).join("")}</tbody></table></div>` : ""}`) : "";
 
   const how = fold("files.how", "How the checks work", "three checks, all the time", `
     <h3 class="sub">Full check, by AIOStreams</h3>

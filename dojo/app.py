@@ -806,6 +806,19 @@ def api_filecheck():
                    stopped=[days.get(d.isoformat(), (0, 0))[1] for d in span])
 
 
+@app.get("/api/reports/<rid>/details")
+def api_report_details(rid):
+    """Stats → Files → "Copy details": every app's logs on a viewer's report (lib/debug.sh), already
+    cleaned of keys and addresses on the host, for pasting into a bug report."""
+    if not re.fullmatch(r"[0-9a-f]{16}", rid):
+        return jsonify(ok=False, message="No such report."), 404
+    try:
+        text = (STATE / "reports" / "details" / f"{rid}.txt").read_text(errors="replace")[:200_000]
+    except OSError:
+        return jsonify(ok=False, message="No details for this report yet."), 404
+    return jsonify(ok=True, text=text)
+
+
 def _state_lines(name):
     try:
         return [ln for ln in (STATE / name).read_text(errors="replace").splitlines() if ln.strip()]
