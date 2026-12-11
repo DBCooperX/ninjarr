@@ -72,6 +72,7 @@ ensure_secrets() {
   env_default AIOSTREAMS_SECRET_KEY "$(gen_hex 32)"
   env_default EMBY_API_KEY ""
   env_default IPTV no
+  env_default REPORTS no
   env_default BAZARR_API_KEY ""
   env_save
 }
@@ -101,6 +102,7 @@ prepare_host() {
   seed_arr_config prowlarr 9696 "$PROWLARR_API_KEY"
   install_backup_timer
   install_jobs_runner
+  install_reports_runner
   install_os_updates
   write_aiostreams_env
   write_caddyfile
@@ -307,6 +309,11 @@ dojo.$DOMAIN {
 EOF
     names+=", dojo.$DOMAIN (home network only)"
   fi
+  if [[ "${REPORTS:-no}" == yes ]]; then
+    # the "Report a problem" page, for the people who watch: Emby login, no admin powers
+    printf '\nhelp.%s {\n\treverse_proxy reports:5001\n}\n' "$DOMAIN" >>"$f.tmp"
+    names+=", help.$DOMAIN"
+  fi
   caddy_extra_sites >>"$f.tmp"
   # stdout is the Caddyfile, so the names it added come back in a file
   [[ -s "$f.tmp.names" ]] && names+=", $(<"$f.tmp.names")"
@@ -424,6 +431,7 @@ compose() {
   local -a prof=()
   [[ -n "${DOMAIN:-}" ]] && prof+=(--profile proxy)
   [[ "${IPTV:-no}" == yes ]] && prof+=(--profile iptv)
+  [[ "${REPORTS:-no}" == yes ]] && prof+=(--profile reports)
   # versions.env first: a *_TAG set in ninjarr.env overrides the tested version
   docker compose --project-directory "$ROOT/compose" --env-file "$ROOT/versions.env" --env-file "$ENV_FILE" \
     "${files[@]}" "${prof[@]}" "$@"
@@ -454,6 +462,9 @@ compose_up() {
   # a profile service switched off later isn't an orphan to compose, so remove it by hand
   if [[ "${IPTV:-no}" != yes ]] && docker inspect dispatcharr >/dev/null 2>&1; then
     docker rm -f dispatcharr >/dev/null && info "Dispatcharr removed (IPTV is off; its data stays in appdata/dispatcharr)"
+  fi
+  if [[ "${REPORTS:-no}" != yes ]] && docker inspect reports >/dev/null 2>&1; then
+    docker rm -f reports >/dev/null && info "Report a problem page removed (switched off in Dojo → Settings)"
   fi
   if [[ -z "${DOMAIN:-}" ]] && docker inspect caddy >/dev/null 2>&1; then
     docker rm -f caddy >/dev/null && info "Caddy removed (no domain any more; ports 80 and 443 are free again)"

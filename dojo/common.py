@@ -38,7 +38,7 @@ APPS = {
 }
 
 
-SERVICES = ["aiostreams", "prowlarr", "sonarr", "radarr", "bazarr", "emby", "seerr", "dojo", "dispatcharr", "caddy"]
+SERVICES = ["aiostreams", "prowlarr", "sonarr", "radarr", "bazarr", "emby", "seerr", "dojo", "dispatcharr", "caddy", "reports"]
 
 
 ENV_LINE = re.compile(r"^([A-Z0-9_]+)='(.*)'\s*(#.*)?$")
@@ -56,7 +56,7 @@ PENDING = DOJO_STATE / "ninjarr.env"
 DOJO_KEYS = {"TZ", "ADMIN_USER", "ADMIN_PASSWORD", "USENET_PROVIDERS", "INDEXERS", "PREFERRED_LANGUAGE", "REQUIRE_LANGUAGE",
              "LANGUAGE_WAIT_MINUTES", "OPENSUBTITLES_USER", "OPENSUBTITLES_PASS", "IPTV", "IPTV_TYPE", "IPTV_URL", "IPTV_USER",
              "IPTV_PASS", "IPTV_EPG_URL", "IPTV_MAX_STREAMS", "DISCORD_WEBHOOK", "DOMAIN", "DOJO_HTTPS", "AUTO_REBOOT",
-             "ACME_EMAIL", "BACKUP_KEEP", "BACKUP_SCHEDULE", "DISPATCHARR_API_KEY", "PROXY_SITES"}
+             "ACME_EMAIL", "BACKUP_KEEP", "BACKUP_SCHEDULE", "DISPATCHARR_API_KEY", "PROXY_SITES", "REPORTS"}
 
 
 def env_parse(f):

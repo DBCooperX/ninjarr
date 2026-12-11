@@ -150,6 +150,30 @@ services:
       # Dojo's own data (the watch history), writable, and in every backup with the apps' data
       - ${NINJARR_DATA}/appdata/dojo:/dojo-data
 
+  # The "Report a problem" page for the people who watch (REPORTS='yes', the "reports" profile):
+  # Dojo's image with its own small app (dojo/report.py). It gets no ninjarr settings and no API
+  # keys: people sign in with their Emby login, and all it can do is hand a report to the host
+  # (.state/reports/queue) and show the answer the host wrote (.state/reports/out, read-only).
+  reports:
+    build: ../dojo          # the same image as Dojo (built once; "build" keeps it out of the pulls)
+    image: ninjarr-dojo:local
+    container_name: reports
+    mem_limit: ${REPORTS_MEM:-256m}
+    memswap_limit: ${REPORTS_MEM:-256m}
+    restart: unless-stopped
+    networks: [ninjarr]
+    profiles: [reports]
+    ports: ["1338:5001"]
+    command: ["python3", "report.py"]
+    environment:
+      TZ: ${TZ}
+      PREFERRED_LANGUAGE: ${PREFERRED_LANGUAGE:-German}
+    volumes:
+      - ../.state/reports/queue:/reports/queue
+      - ../.state/reports/out:/reports/out:ro
+      - ../.state/reports/page:/reports/page
+    depends_on: [dojo, emby]
+
   # Optional IPTV: only started when IPTV='yes' (bootstrap enables the "iptv" profile).
   # Emby reaches it as http://dispatcharr:9191 for the channel list and the guide.
   dispatcharr:

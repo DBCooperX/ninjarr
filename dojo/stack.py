@@ -198,27 +198,36 @@ def compute_stack(raw):
     out["indexers"] = sorted(rows.values(), key=lambda r: -r["grabs"])
     out["indexer_check"] = {"aio": None if raw.get("aio_grabs") is None else len(raw["aio_grabs"]), "matched": len(used)}
 
-    # ── self-healing: releases that failed, and whether the same episode/movie came back
-    healed, lost = 0, []
+    # ── self-healing: releases that broke, and whether what they held came back. A season pack that
+    # gets marked failed logs one entry per episode, though only the bad episode's file was deleted
+    # (lib/cutcheck.sh), so a release counts once, and only what has no file now is still waiting.
+    def item(a, h):
+        return ("ep", h.get("episodeId")) if a == "sonarr" else ("mv", h.get("movieId"))
+    came_back = {}
+    for a, i in imports:
+        came_back[item(a, i)] = max(came_back.get(item(a, i), 0), ts(i.get("date")))
+    releases, lost = {}, {}
     for a, h in failed:
-        key = ("ep", h.get("episodeId")) if a == "sonarr" else ("mv", h.get("movieId"))
-        t_fail = ts(h.get("date"))
-        back = any((("ep", i.get("episodeId")) if a2 == "sonarr" else ("mv", i.get("movieId"))) == key and ts(i.get("date")) > t_fail
-                   for a2, i in imports)
-        if back:
-            healed += 1
+        rel = releases.setdefault((a, h.get("downloadId") or h.get("sourceTitle") or id(h)), set())
+        k = item(a, h)
+        media = (h.get("episode") if a == "sonarr" else h.get("movie")) or {}
+        if media.get("hasFile") or came_back.get(k, 0) > ts(h.get("date")):
+            continue
+        rel.add(k)
+        if a == "sonarr":
+            show = h.get("series") or {}
+            lost[k] = (show.get("title", "?"), a, show.get("titleSlug"), f"S{media.get('seasonNumber', 0):02d}E{media.get('episodeNumber', 0):02d}")
         else:
-            if a == "sonarr":
-                ep = h.get("episode") or {}
-                title = f"{(h.get('series') or {}).get('title', '?')} S{ep.get('seasonNumber', 0):02d}E{ep.get('episodeNumber', 0):02d}"
-                slug = (h.get("series") or {}).get("titleSlug")
-            else:
-                title = (h.get("movie") or {}).get("title", "?")
-                slug = (h.get("movie") or {}).get("titleSlug")
-            lost.append((title, a, slug))
-    waiting = sorted(set(lost))
-    out["healing"] = {"failed": len(failed), "replaced": healed, "waiting_count": len(waiting),
-                      "waiting": [{"title": t, "link": arr_link(a, sl)} for t, a, sl in waiting[:8]]}
+            lost[k] = (media.get("title", "?"), a, media.get("titleSlug"), "")
+    groups = {}
+    for title, a, slug, ep in lost.values():
+        groups.setdefault((title, a, slug), []).append(ep)
+    waiting = []
+    for (title, a, slug), eps in sorted(groups.items(), key=lambda g: (-len(g[1]), g[0][0])):
+        label = f"{title} {eps[0]}".strip() if len(eps) == 1 else f"{title} ({len(eps)} episodes)"
+        waiting.append({"title": label, "link": arr_link(a, slug)})
+    out["healing"] = {"failed": len(releases), "replaced": sum(1 for r in releases.values() if not r),
+                      "waiting_count": len(lost), "waiting": waiting[:8]}
 
     # ── library: what it holds, whether it plays, what's missing, language, picture, upgrades
     lib = raw["library"]

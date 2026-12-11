@@ -16,6 +16,7 @@
 #   ./bootstrap.sh import F     one-off import of an older stack (file from migrate/export-legacy.sh)
 #   ./bootstrap.sh check-files  find episodes/movies that stop early; they wait in Dojo (--list: only show them)
 #   ./bootstrap.sh check-library  check every release again, right away
+#   ./bootstrap.sh run-reports  look into the problem reports viewers handed in (REPORTS='yes')
 #   ./bootstrap.sh reboot       restart the VM, e.g. after a security update that needs it
 #   ./bootstrap.sh try-version APP VERSION   try a newer app version; rolled back if the check fails
 #   ./bootstrap.sh revert-version APP        back to the version and data from before the try
@@ -23,7 +24,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="1.11.0"
+NINJARR_VERSION="1.12.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -63,6 +64,8 @@ STEP_TOTAL=6
 . "$ROOT/lib/libcheck.sh"
 # shellcheck source=lib/versions.sh
 . "$ROOT/lib/versions.sh"
+# shellcheck source=lib/reports.sh
+. "$ROOT/lib/reports.sh"
 
 # only the main shell reports — a failing command inside $( ) is handled where it's called
 trap 'rc=$?; (( BASH_SUBSHELL == 0 )) && printf "\n   %s%s%s stopped at line %s (exit %s) — details in %s\n\n" "$R" "$CROSS" "$X" "$LINENO" "$rc" "$LOG"' ERR
@@ -297,6 +300,11 @@ main() {
     revert-version) # revert-version APP — back to the version and data from before the try
       [[ -n "${2:-}" ]] || die "./bootstrap.sh revert-version APP"
       banner; env_load || die "no ninjarr.env"; revert_version "$2"; return 0 ;;
+    run-reports) # started by ninjarr-reports.path when the "Report a problem" page hands in a report
+      LOG="$ROOT/.ninjarr-reports.log"; touch "$LOG"; chmod 600 "$LOG"
+      env_load || exit 0; run_reports; return 0 ;;
+    report-replace|report-dismiss) # report-replace|report-dismiss ID — Dojo's buttons for a viewer's report
+      LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; report_admin "$cmd" "${2:-}"; return 0 ;;
     run-jobs) # started by ninjarr-jobs.path when Dojo queues something
       LOG="$ROOT/.ninjarr-jobs.log"; : >"$LOG"; chmod 600 "$LOG"
       env_load || true; run_jobs; return 0 ;;

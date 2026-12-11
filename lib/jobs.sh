@@ -7,7 +7,7 @@
 # a shell line.
 
 JOBS_DIR="$ROOT/.state/jobs"
-JOB_SERVICES="aiostreams prowlarr sonarr radarr bazarr emby seerr dojo dispatcharr caddy"
+JOB_SERVICES="aiostreams prowlarr sonarr radarr bazarr emby seerr dojo dispatcharr caddy reports"
 
 job_command() { # job_command LINE — prints the bootstrap.sh arguments for an allowed request
   local cmd arg arg2 extra
@@ -32,6 +32,9 @@ job_command() { # job_command LINE — prints the bootstrap.sh arguments for an 
     replace-file|keep-file)
       # a file the quick read suspects, by its short id from .state/cutcheck.review
       [[ -z "${arg2:-}" && "${arg:-}" =~ ^[0-9a-f]{12}$ ]] && echo "$cmd $arg" ;;
+    report-replace|report-dismiss)
+      # a viewer's problem report that waits for you, by its id (.state/reports/out/<id>.json)
+      [[ -z "${arg2:-}" && "${arg:-}" =~ ^[0-9a-f]{16}$ ]] && echo "$cmd $arg" ;;
     settings) [[ -z "${arg:-}" ]] && echo settings ;;
     *) return 1 ;;
   esac

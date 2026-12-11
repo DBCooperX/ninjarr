@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Report a problem</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="theme-color" content="#0c0a09">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+:root {
+  --bg: #0c0a09; --panel: #15120f; --raised: #231e1a; --field: #100d0b;
+  --border: rgba(255, 238, 222, .085); --border-strong: rgba(255, 238, 222, .16);
+  --text: #f3ede7; --text-2: #dcd3cb; --muted: #9c9188; --faint: #645a51;
+  --accent: #f0621a; --accent-soft: rgba(240, 98, 26, .15); --accent-text: #ff9a5e;
+  --ok: #4ade80; --warn: #fbbf24; --fail: #f87171;
+  --display: "Bricolage Grotesque", Inter, -apple-system, sans-serif;
+  --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text-2); font: 15px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hidden { display: none !important; }
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: rgba(7, 7, 7, .9); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+header img { width: 30px; height: 30px; }
+header h1 { font: 700 1.15rem/1 var(--display); color: var(--text); margin: 0; flex: 1; }
+header .who { font-size: .85rem; color: var(--muted); }
+header button { background: none; border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 12px; font-size: .82rem; cursor: pointer; color: var(--text-2); }
+main { max-width: 760px; margin: 0 auto; padding: 24px 18px 80px; }
+h2 { font: 700 1.3rem/1.2 var(--display); color: var(--text); margin: 28px 0 6px; letter-spacing: -.01em; }
+h2:first-child { margin-top: 4px; }
+.lead { color: var(--muted); margin: 0 0 14px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+label.f { display: block; font-size: .85rem; color: var(--muted); margin: 12px 0 5px; }
+input[type=text], input[type=password], input[type=search], textarea { width: 100%; background: var(--field); border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; color: var(--text); }
+textarea { resize: vertical; min-height: 64px; }
+.btn { border: 1px solid var(--border-strong); background: var(--raised); border-radius: 10px; padding: 10px 18px; cursor: pointer; font-weight: 600; color: var(--text); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .55; cursor: default; }
+.err { color: var(--fail); font-size: .9rem; min-height: 1.4em; margin: 10px 0 0; }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; gap: 14px; align-items: center; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 8px 12px 8px 8px; cursor: pointer; color: inherit; }
+.row:hover { border-color: var(--border-strong); background: var(--raised); }
+.poster { width: 46px; height: 68px; border-radius: 6px; background: var(--raised) center/cover no-repeat; flex: none; }
+.row .t { color: var(--text); font-weight: 600; line-height: 1.3; }
+.row .s { color: var(--text-2); font-size: .88rem; }
+.row .m { color: var(--muted); font-size: .8rem; margin-top: 2px; }
+.row .grow { flex: 1; min-width: 0; }
+.chip { font-size: .75rem; font-weight: 600; border-radius: 999px; padding: 3px 10px; white-space: nowrap; background: var(--raised); color: var(--muted); }
+.chip.ok { background: rgba(74, 222, 128, .12); color: var(--ok); }
+.chip.bad { background: rgba(248, 113, 113, .12); color: var(--fail); }
+.chip.wait { background: rgba(251, 191, 36, .12); color: var(--warn); }
+.search { display: flex; gap: 8px; margin: 8px 0 12px; }
+.kinds { display: flex; flex-direction: column; gap: 8px; margin: 16px 0; }
+.kind { text-align: left; background: var(--field); border: 1px solid var(--border-strong); border-radius: 12px; padding: 12px 14px; cursor: pointer; }
+.kind b { display: block; color: var(--text); }
+.kind span { color: var(--muted); font-size: .88rem; }
+.kind[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.head { display: flex; gap: 14px; align-items: center; }
+.head .poster { width: 60px; height: 90px; }
+.head .t { font: 700 1.2rem/1.25 var(--display); color: var(--text); }
+.verdict { margin-top: 18px; padding: 16px; border-radius: 12px; background: var(--raised); }
+.verdict h3 { margin: 0 0 6px; font: 700 1.15rem/1.3 var(--display); color: var(--text); }
+.verdict.bad { box-shadow: inset 3px 0 0 var(--fail); }
+.verdict.ok { box-shadow: inset 3px 0 0 var(--ok); }
+.verdict.wait { box-shadow: inset 3px 0 0 var(--warn); }
+.verdict ul { margin: 8px 0 0; padding-left: 20px; }
+.verdict li { margin: 4px 0; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.spin { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; vertical-align: -3px; margin-right: 8px; }
+@keyframes s { to { transform: rotate(360deg); } }
+.back { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0; margin-bottom: 12px; }
+.empty { color: var(--muted); padding: 18px; text-align: center; border: 1px dashed var(--border-strong); border-radius: 12px; }
+.small { font-size: .85rem; color: var(--muted); }
+@media (max-width: 520px) { main { padding: 18px 12px 60px; } .card { padding: 16px; } }
+</style>
+</head>
+<body>
+<header><img src="/static/logo.png" alt=""><h1>Report a problem</h1><span class="who" id="who"></span><button id="out" class="hidden">Sign out</button></header>
+<main>
+  <section id="login" class="hidden">
+    <h2>Something didn't play right?</h2>
+    <p class="lead">Sign in with the name and password you use for Emby. Then pick what you watched and say what went wrong: the server checks the file and, if it's damaged, gets you a new copy.</p>
+    <form class="card" id="lf">
+      <label class="f" for="u">Emby name</label><input type="text" id="u" autocomplete="username" autocapitalize="none" required>
+      <label class="f" for="p">Password</label><input type="password" id="p" autocomplete="current-password">
+      <div class="actions"><button class="btn primary" type="submit">Sign in</button></div>
+      <p class="err" id="lerr"></p>
+    </form>
+  </section>
+
+  <section id="pick" class="hidden">
+    <div id="mine"></div>
+    <h2>What did you watch?</h2>
+    <p class="lead">What you played last is at the top. Pick the one that had the problem.</p>
+    <div class="search"><input type="search" id="q" placeholder="Search for a movie or series" aria-label="Search"></div>
+    <div class="list" id="items"><div class="empty"><span class="spin"></span>Loading…</div></div>
+  </section>
+
+  <section id="ask" class="hidden">
+    <button class="back" data-go="pick">← Back</button>
+    <div class="card">
+      <div class="head" id="askhead"></div>
+      <div class="kinds" id="kinds"></div>
+      <label class="f" for="note">Anything else? (optional)</label>
+      <textarea id="note" maxlength="300" placeholder="For example: it stops at about minute 40, on the living room TV"></textarea>
+      <div class="actions"><button class="btn primary" id="send" disabled>Check it</button></div>
+      <p class="err" id="aerr"></p>
+    </div>
+  </section>
+
+  <section id="result" class="hidden">
+    <button class="back" data-go="pick">← Back to the list</button>
+    <div class="card" id="res"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const S = { lang: "", item: null, kind: null, poll: null };
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Report": "1" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  const js = await r.json().catch(() => ({ ok: false, message: "Something went wrong. Try again." }));
+  if (r.status === 401 && path !== "/api/login") { show("login"); throw new Error(js.message); }
+  if (!r.ok || js.ok === false) throw new Error(js.message || "Something went wrong. Try again.");
+  return js;
+}
+
+function show(id) {
+  for (const s of ["login", "pick", "ask", "result"]) $("#" + s).classList.toggle("hidden", s !== id);
+  if (id !== "result" && S.poll) { clearTimeout(S.poll); S.poll = null; }
+  window.scrollTo(0, 0);
+}
+
+function ago(iso) {
+  if (!iso) return "";
+  const d = new Date(iso), now = new Date(), min = (now - d) / 60000;
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (min < 60) return "just now";
+  if (d.toDateString() === now.toDateString()) return `today at ${t}`;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `yesterday at ${t}`;
+  return d.toLocaleDateString([], { day: "numeric", month: "short" }) + ` at ${t}`;
+}
+
+const poster = (art, cls = "poster") => `<span class="${cls}" ${art ? `style="background-image:url('/api/art/${esc(art)}')"` : ""}></span>`;
+
+function itemRow(x) {
+  const meta = [x.played && `Watched ${ago(x.played)}`, x.stopped_min != null && `stopped at minute ${x.stopped_min}`,
+    x.finished && "watched to the end"].filter(Boolean).join(" · ");
+  return `<button class="row" data-item="${esc(x.id)}" data-type="${esc(x.type)}">${poster(x.art)}
+    <span class="grow"><div class="t">${esc(x.title)}</div><div class="s">${esc(x.sub)}</div>${meta ? `<div class="m">${esc(meta)}</div>` : ""}</span></button>`;
+}
+
+let ITEMS = {};
+function renderItems(list, empty) {
+  ITEMS = Object.fromEntries(list.map(x => [x.id, x]));
+  $("#items").innerHTML = list.length ? list.map(itemRow).join("") : `<div class="empty">${empty}</div>`;
+}
+
+async function loadRecent() {
+  try {
+    const d = await api("/api/recent");
+    renderItems(d.items, "Nothing played yet. Search for the title above.");
+  } catch (e) { $("#items").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+const STATUS = {
+  queued: ["Being checked", "wait"], checking: ["Being checked", "wait"], waiting: ["Waiting for the admin", "wait"],
+  replacing: ["Being replaced", "wait"], replaced: ["Replaced", "ok"], manual: ["Admin told", "wait"], dismissed: ["Kept", ""],
+  gone: ["Already replaced", "ok"], limit: ["Too many reports today", ""], limit_replace: ["Replacements used up today", ""], failed: ["Try again", "bad"],
+};
+function chip(r) {
+  if (r.status === "done") {
+    const v = { damaged: ["Damaged", "bad"], fine: ["File is fine", "ok"], language_missing: ["Language missing", "bad"],
+      language_ok: ["Language is there", "ok"], unknown: ["Couldn't check", ""] }[r.verdict] || ["Checked", ""];
+    return `<span class="chip ${v[1]}">${v[0]}</span>`;
+  }
+  const s = STATUS[r.status] || ["", ""];
+  return `<span class="chip ${s[1]}">${s[0]}</span>`;
+}
+const KIND = { stops: "Stops or hangs", language: "Wrong language", wrong: "Wrong movie or episode" };
+
+async function loadMine() {
+  try {
+    const d = await api("/api/reports");
+    const open = d.reports.filter(r => Date.now() / 1000 - r.at < 7 * 86400);
+    $("#mine").innerHTML = open.length ? `<h2>Your reports</h2><div class="list">${open.slice(0, 5).map(r => `<button class="row" data-report="${esc(r.id)}">
+      <span class="grow"><div class="t">${esc(r.title || "…")}</div><div class="m">${KIND[r.kind] || ""} · ${esc(ago(new Date(r.at * 1000).toISOString()))}</div></span>${chip(r)}</button>`).join("")}</div>` : "";
+  } catch (e) { $("#mine").innerHTML = ""; }
+}
+
+function openItem(x) {
+  S.item = x; S.kind = null;
+  $("#askhead").innerHTML = `${poster(x.art)}<div><div class="t">${esc(x.title)}</div><div class="small">${esc(x.sub)}</div></div>`;
+  const kinds = [["stops", "It stops, hangs or jumps", "It keeps loading, freezes, or skips to the end."]];
+  if (S.lang) kinds.push(["language", "Wrong language", `There's no ${S.lang} audio.`]);
+  kinds.push(["wrong", "Wrong movie or episode", "Something else plays than what the title says."]);
+  $("#kinds").innerHTML = kinds.map(([k, b, s]) => `<button class="kind" data-kind="${k}" aria-pressed="false"><b>${b}</b><span>${s}</span></button>`).join("");
+  $("#note").value = ""; $("#aerr").textContent = ""; $("#send").disabled = true;
+  show("ask");
+}
+
+async function openSeries(id) {
+  $("#items").innerHTML = `<div class="empty"><span class="spin"></span>Loading episodes…</div>`;
+  try { const d = await api(`/api/series/${encodeURIComponent(id)}`); renderItems(d.items, "No episodes here."); }
+  catch (e) { $("#items").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+// what the host found, in words
+function says(f, lang) {
+  const d = f.detail, min = d && d !== "0" ? ` around minute ${d}` : "";
+  return {
+    log_zeros: `While it played, the server hit a damaged part of this copy${min}.`,
+    zeros_at_stop: `Part of the video is missing${min}, where you stopped.`,
+    ends_at_stop: `The video breaks off${min}, where you stopped.`,
+    fine_at_stop: `The video is complete${min}, where you stopped.`,
+    quick_read_ok: "The start, middle and end of the file read fine.",
+    quick_read_stops: "Part of the file can't be read: it stops early.",
+    ffmpeg_ended: "Emby noticed the video ending too early.",
+    converted: "Emby had to convert this video while it played, because the device couldn't play it as it is. That needs a steady, fast connection and can cause pauses.",
+    cant_read: "The file couldn't be read just now, so the check isn't complete.",
+    not_stream: "This file isn't streamed, so these checks don't apply to it.",
+    not_library: "This title isn't in the library.",
+    no_item: "This title isn't in the library any more.",
+    no_position: "Emby has no stopping point for you, so only the start, middle and end were checked.",
+    audio_missing: `There's no ${lang} audio in this copy.${d ? ` Its audio: ${d}.` : ""}`,
+    audio_not_default: `There is ${lang} audio, but another language plays first.${d ? ` Its audio: ${d}.` : ""}`,
+    audio_present: `This copy has ${lang} audio, and it plays first.${d ? ` Its audio: ${d}.` : ""}`,
+    length_off: (() => { const [a, b] = String(d).split("/"); return `This file runs ${a} minutes, but it should run about ${b}. That fits a wrong file.`; })(),
+    length_ok: (() => { const [a] = String(d).split("/"); return `This file's length (${a} minutes) is about right.`; })(),
+    no_language_set: "This server has no preferred language.",
+  }[f.code] || "";
+}
+
+function renderResult(r) {
+  const x = ITEMS[r.item] || {};
+  const head = `<div class="head">${poster(x.art)}<div><div class="t">${esc(r.title || x.title || "")}</div><div class="small">${esc(KIND[r.kind] || "")}${r.note ? ` · “${esc(r.note)}”` : ""}</div></div></div>`;
+  if (r.status === "queued" || r.status === "checking") {
+    return head + `<div class="verdict"><h3><span class="spin"></span>Looking into it…</h3><p class="small">The server reads the file and its logs. This takes up to a minute; you can leave this page and come back.</p></div>`;
+  }
+  const f = r.findings || [], lang = (f.find(x => x.code === "wanted") || {}).detail || S.lang;
+  const facts = f.map(x => says(x, lang)).filter(Boolean);
+  const list = facts.length ? `<ul>${facts.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
+  let cls = "", h = "", p = "", act = "";
+  const statusMsg = {
+    replacing: ["wait", "<span class=\"spin\"></span>Replacing it…", "One moment."],
+    replaced: ["ok", "A new copy is on its way", "The damaged copy was removed and another one is being fetched. It usually shows up in Emby within the hour, under the same title."],
+    manual: ["wait", "The admin will replace it", "The server couldn't replace this one on its own, so the admin was told."],
+    gone: ["ok", "Already replaced", "This file was replaced in the meantime. Try playing it again."],
+    dismissed: ["", "The admin kept this copy", "They checked it and found it's the right one."],
+    limit: ["", "That's a lot of reports today", "Try again tomorrow."],
+    limit_replace: ["", "Today's replacements are used up", "Try again tomorrow, or wait for the admin."],
+    failed: ["bad", "Replacing didn't work", "The server couldn't reach the app that fetches copies. Try again in a few minutes."],
+    waiting: ["wait", "Sent to the admin", "Whether it's the right movie or episode takes a person to tell. The admin was told and replaces it if it's wrong."],
+  }[r.status];
+  if (statusMsg) {
+    [cls, h, p] = statusMsg;
+    if (r.status === "failed") act = `<button class="btn primary" data-replace="${esc(r.id)}">Try again</button>`;
+  } else {
+    ({
+      damaged: () => { cls = "bad"; h = "This copy is damaged"; p = "It isn't your device or your connection. Replace it and the server fetches another copy."; },
+      fine: () => { cls = "ok"; h = "The file looks fine"; p = "The problem is more likely on the way to you: the device, the app or the connection. Try playing it again, if you can on another device. If it stops again at the same spot, report it again."; },
+      language_missing: () => { cls = "bad"; h = `There's no ${lang} audio`; p = "Replace it and the server looks for a copy with it."; },
+      language_ok: () => { cls = "ok"; h = `The ${lang} audio is there`; p = "While it plays, open the player's audio menu (often a speech bubble or ⋯) and pick it."; },
+      unknown: () => { cls = ""; h = "Couldn't check it right now"; p = "Try again in a few minutes."; },
+    }[r.verdict] || (() => { h = "Checked"; }))();
+    if (r.replaceable) act = `<button class="btn primary" data-replace="${esc(r.id)}">Replace it</button>`;
+    if (r.verdict === "unknown") act = `<button class="btn" data-again="1">Check again</button>`;
+  }
+  return head + `<div class="verdict ${cls}"><h3>${h}</h3><p>${p}</p>${list}</div>
+    ${act ? `<div class="actions">${act}</div>` : ""}<p class="err" id="rerr"></p>`;
+}
+
+async function follow(id, tries = 0) {
+  show("result");
+  let r;
+  try { r = (await api(`/api/report/${id}`)).report; }
+  catch (e) { $("#res").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  S.last = r;
+  $("#res").innerHTML = renderResult(r);
+  if (["queued", "checking", "replacing"].includes(r.status) && tries < 120) S.poll = setTimeout(() => follow(id, tries + 1), tries < 20 ? 2000 : 5000);
+  else loadMine();
+}
+
+document.addEventListener("click", async e => {
+  const t = e.target.closest("button");
+  if (!t) return;
+  if (t.dataset.go) { show(t.dataset.go); loadMine(); return; }
+  if (t.dataset.item) {
+    const x = ITEMS[t.dataset.item];
+    if (x.type === "Series") openSeries(x.id); else openItem(x);
+    return;
+  }
+  if (t.dataset.kind) {
+    S.kind = t.dataset.kind;
+    for (const b of document.querySelectorAll(".kind")) b.setAttribute("aria-pressed", String(b === t));
+    $("#send").disabled = false;
+    return;
+  }
+  if (t.dataset.report) { follow(t.dataset.report); return; }
+  if (t.dataset.replace) {
+    t.disabled = true;
+    try { await api(`/api/report/${t.dataset.replace}/replace`, {}); follow(t.dataset.replace); }
+    catch (err) { $("#rerr").textContent = err.message; t.disabled = false; }
+    return;
+  }
+  if (t.dataset.again && S.last) {
+    try { const d = await api("/api/report", { item: S.last.item, kind: S.last.kind, note: S.last.note || "" }); follow(d.id); }
+    catch (err) { $("#rerr").textContent = err.message; }
+  }
+});
+
+$("#send").addEventListener("click", async () => {
+  $("#send").disabled = true; $("#aerr").textContent = "";
+  try { const d = await api("/api/report", { item: S.item.id, kind: S.kind, note: $("#note").value }); follow(d.id); }
+  catch (e) { $("#aerr").textContent = e.message; $("#send").disabled = false; }
+});
+
+let qt;
+$("#q").addEventListener("input", () => {
+  clearTimeout(qt);
+  const q = $("#q").value.trim();
+  qt = setTimeout(async () => {
+    if (q.length < 2) return loadRecent();
+    try { const d = await api(`/api/search?q=${encodeURIComponent(q)}`); renderItems(d.items, "Nothing found."); }
+    catch (e) { $("#items").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  }, 300);
+});
+
+$("#lf").addEventListener("submit", async e => {
+  e.preventDefault(); $("#lerr").textContent = "";
+  try { await api("/api/login", { user: $("#u").value, password: $("#p").value }); start(); }
+  catch (err) { $("#lerr").textContent = err.message; }
+});
+
+$("#out").addEventListener("click", async () => { await api("/api/logout", {}).catch(() => {}); $("#who").textContent = ""; $("#out").classList.add("hidden"); show("login"); });
+
+async function start() {
+  const me = await api("/api/me").catch(() => ({}));
+  S.lang = me.language || "";
+  if (!me.signed_in) { show("login"); return; }
+  $("#who").textContent = me.name || ""; $("#out").classList.remove("hidden");
+  show("pick"); loadMine(); loadRecent();
+}
+start();
+</script>
+</body>
+</html>

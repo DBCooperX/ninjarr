@@ -31,7 +31,7 @@ import push
 from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
                     backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
                     check, host_status, key_for, list_backups, parallel, setup_mode)
-from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports
+from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports, viewer_reports
 from stack import _core, arr_link, compute_stack, is_play, src_link, ts
 import sysstats
 import upstream
@@ -146,7 +146,10 @@ def api_apps():
     if iptv:
         rows.append(("Dispatcharr", 9191, "live TV channels", None))
     rows += [("Emby", 8096, "watch everything", "emby"), ("Bazarr", 6767, "fetches subtitles", None)]
-    apps = [{"name": n, "port": p, "job": j, "icon": f"/api/appicon/{n.lower()}" if n != "Dojo" else "/static/icon-192.png",
+    if env.get("REPORTS", "no") == "yes":
+        rows.append(("Report a problem", 1338, "for the people who watch", "help"))
+    apps = [{"name": n, "port": p, "job": j,
+             "icon": "/static/icon-192.png" if n in ("Dojo", "Report a problem") else f"/api/appicon/{n.lower()}",
              "remote": f"https://{sub}.{domain}" if sub and domain else None, "home_only": sub == "dojo"}
             for n, p, j, sub in rows]
     return jsonify(ok=True, domain=domain, iptv=iptv, user=env.get("ADMIN_USER", ""), apps=apps)
@@ -265,7 +268,8 @@ def queue_job(line):
                        or cmd[0] == "restore-drive" and len(cmd) == 2 and DRIVE_NAME.match(cmd[1])
                        or cmd[0] == "try-version" and len(cmd) == 3 and cmd[1] in UPSTREAM and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", cmd[2])
                        or cmd[0] == "revert-version" and len(cmd) == 2 and cmd[1] in UPSTREAM
-                       or cmd[0] in ("replace-file", "keep-file") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{12}", cmd[1])):
+                       or cmd[0] in ("replace-file", "keep-file") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{12}", cmd[1])
+                       or cmd[0] in ("report-replace", "report-dismiss") and len(cmd) == 2 and re.fullmatch(r"[0-9a-f]{16}", cmd[1])):
         raise ValueError("not a job Dojo can ask for")
     if running_job():
         raise RuntimeError("another job is still running. Try again when it's done.")
@@ -594,6 +598,7 @@ def settings_view(env):
         "backup_schedule": env.get("BACKUP_SCHEDULE", "daily"),
         "sites": [{"host": x.get("host", ""), "target": x.get("target", ""), "home_only": x.get("home_only") is True}
                   for x in proxy_sites(env)],
+        "reports": env.get("REPORTS", "no") == "yes",
     }
 
 
@@ -689,12 +694,14 @@ def build_updates(b, env):
         u["DOJO_HTTPS"] = "yes" if b.get("dojo_https") and domain else "no"
     if "auto_reboot" in b:
         u["AUTO_REBOOT"] = "yes" if b.get("auto_reboot") else "no"
+    if "reports" in b:
+        u["REPORTS"] = "yes" if b.get("reports") else "no"
     u["ACME_EMAIL"] = (b.get("acme_email") or "").strip() if domain else ""
     if domain and "@" not in u["ACME_EMAIL"]:
         raise ValueError("with a domain, an e-mail for Let's Encrypt is needed")
 
     if "sites" in b:
-        taken = {f"{x}.{domain}" for x in ("emby", "request", "stream", "dojo")}
+        taken = {f"{x}.{domain}" for x in ("emby", "request", "stream", "dojo", "help")}
         sites = []
         for x in b.get("sites") or []:
             host = re.sub(r"^https?://", "", (x.get("host") or "").strip().lower()).strip("/")
@@ -791,6 +798,7 @@ def api_filecheck():
     span = [today - timedelta(days=i) for i in range(29, -1, -1)]
     return jsonify(summary=summary, waiting=sorted(waiting, key=lambda w: w["since"]),
                    review=sorted(review, key=lambda w: -w["at"]),
+                   reports=viewer_reports(30), reports_on=env_read().get("REPORTS", "no") == "yes",
                    aio=library_check(),
                    events=cutcheck_entries(30),
                    labels=[f"{d.day} {d.strftime('%b')}" for d in span],
@@ -2230,7 +2238,11 @@ def watch_for_push():
                 fresh = [e for e in es if last is not None and e["at"] > last]
                 if fresh:
                     e = fresh[0]
-                    if e["state"] == "replaced":
+                    if e["state"] == "replaced" and e["by"] == "report":
+                        notify("broken", "A viewer had a copy replaced",
+                               f"{e['title']}: they reported it and the check confirmed it. {e['app'].capitalize()} is getting another copy.",
+                               "/#stats/files", tag="cutcheck")
+                    elif e["state"] == "replaced":
                         notify("broken", "Replaced a damaged copy",
                                f"{e['title']} stopped playing after a few minutes. {e['app'].capitalize()} is getting another copy.",
                                "/#home", tag="cutcheck")
@@ -2241,6 +2253,19 @@ def watch_for_push():
                     PUSH.mark("cutcheck", es[0]["at"])
                 elif last is None:
                     PUSH.mark("cutcheck", 0)
+            if _notifier[0].wanted("broken"):
+                # a viewer says it's the wrong movie or episode: only you can tell (every minute, they wait)
+                asks = [r for r in viewer_reports(7) if r["status"] == "waiting"]
+                last = PUSH.seen("reports", None)
+                fresh = [r for r in asks if last is not None and r["at"] > last]
+                if fresh:
+                    r = fresh[0]
+                    notify("broken", "A viewer reported a problem", f"{r['name']} says {r['title']} is the wrong movie or episode. "
+                           "Stats → Files has Replace and Keep.", "/#stats/files", tag="reports")
+                if asks and (last is None or asks[0]["at"] > last):
+                    PUSH.mark("reports", asks[0]["at"])
+                elif last is None:
+                    PUSH.mark("reports", 0)
             if n % 15 == 0:
                 backups = list_backups(env)
                 if backups and env.get("BACKUP_SCHEDULE", "daily") != "off":
@@ -2336,7 +2361,7 @@ CONTRACT = {
     "emby": ["/emby/System/Info", "/emby/System/Info/Public", "/emby/System/Configuration",
              "/emby/System/Configuration/encoding", "/emby/System/Configuration/livetv", "/emby/Users",
              "/emby/Sessions", "/emby/Library/VirtualFolders", "/emby/System/ActivityLog/Entries?StartIndex=0&Limit=1",
-             "/emby/LiveTv/Channels?Limit=1"],
+             "/emby/LiveTv/Channels?Limit=1", "/emby/Items?Recursive=true&IncludeItemTypes=Movie&Limit=1&Fields=Path,MediaSources"],
     "seerr": ["/api/v1/settings/public", "/api/v1/request?take=1&skip=0&sort=added"],
     "aiostreams": ["/engine/status", "/engine/library?kind=usenet&origins=arr&states=ready&limit=1", "/usenet/stats?window=24h"],
 }

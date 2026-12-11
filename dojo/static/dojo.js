@@ -629,12 +629,12 @@ async function overview() {
     ${L.files ? libraryDetails(L, span) : ""}
     ${requestsFold(f, span, mins, bar)}
     ${d.indexers.length ? indexersFold(d, pctTxt) : ""}
-    ${H.failed ? fold("lib.healing", "Self-healing", `${H.replaced} of ${H.failed} broken releases replaced by themselves${H.waiting_count ? ` · ${H.waiting_count} waiting` : ""}`, `
-      <p class="lead-s">Releases that broke (failed to download or vanished from usenet) in the last ${span}, and whether Sonarr and Radarr found a replacement by themselves.</p>
+    ${H.failed ? fold("lib.healing", "Self-healing", `${H.replaced} of ${H.failed} broken releases replaced by themselves${H.waiting_count ? ` · ${H.waiting_count} still missing` : ""}`, `
+      <p class="lead-s">Releases that broke (failed to download or vanished from usenet) in the last ${span}, and whether Sonarr and Radarr found a replacement by themselves. A season pack counts once.</p>
       <div class="panel"><ul class="list">
         <li><span>Releases that broke</span><span class="count">${H.failed}</span></li>
         <li><span>Replaced by themselves</span><span class="count ${H.replaced === H.failed ? "good" : ""}">${H.replaced}</span></li>
-        <li><span>Still waiting for a replacement${H.waiting.length ? `<div class="small muted">${H.waiting.map(x => src(x.link, esc(x.title))).join(", ")}</div>` : ""}</span><span class="count ${H.waiting_count ? "meh" : ""}">${H.waiting_count}</span></li>
+        <li><span>Episodes and films still missing${H.waiting.length ? `<div class="small muted">${H.waiting.map(x => src(x.link, esc(x.title))).join(", ")}</div>` : ""}</span><span class="count ${H.waiting_count ? "meh" : ""}">${H.waiting_count}</span></li>
       </ul></div>`) : ""}
     ${ltNote}`;
 }
@@ -928,15 +928,16 @@ async function fileStats() {
       state: r.state === "done" ? "done" : r.state === "failed" ? "stuck" : "busy" });
   }
   for (const e of d.events) {   // a season pack's episodes on one row
-    const by = e.by === "playback" ? "Playback" : "Quick read";
+    const by = e.by === "playback" ? "Playback" : e.by === "report" ? "Viewer report" : "Quick read";
     const r = found.find(x => x.by === by && x.name === e.title && x.kind === e.state && Math.abs(x.at - e.at) < day);
     if (r) { r.files.push(e.file); continue; }
-    found.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by, why: e.by === "playback" ? "Broke while playing" : "Stopped early",
+    found.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by, why: e.by === "playback" ? "Broke while playing" : e.by === "report" ? "Checked and confirmed" : "Stopped early",
       what: e.state === "replaced" ? "Replaced" : `<span class="meh" title="${App(e.app)} has no record of grabbing it, so ninjarr can't blocklist it; pick another release there with Interactive Search">Pick another in ${App(e.app)}</span>`,
       state: e.state === "replaced" ? "done" : "stuck" });
   }
   found.sort((x, y) => y.at - x.at);
-  const review = d.review || [];
+  const review = d.review || [], reports = d.reports || [];
+  const asks = reports.filter(r => r.status === "waiting");
   const n = k => found.filter(f => f.state === k).length;
   const fixed = n("done") + n("busy"), stuck = n("stuck");
   const tip = f => f.files && f.files.length > 1 ? ` <span class="muted small" title="${esc(f.files.join("\n"))}">· ${plural(f.files.length, "file")}</span>` : "";
@@ -953,7 +954,7 @@ async function fileStats() {
   const button = `<div class="task"><div><h3>Check the whole library now</h3><p>The full check and the quick read start over on everything, within 5 minutes. Takes a few hours; what's playing goes first.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
   const tiles = `<div class="now">
       <div><b>${fixed}</b><span>damaged ${fixed === 1 ? "copy" : "copies"} found and replaced in 30 days${n("busy") ? ` · ${n("busy")} still being replaced` : ""}</span></div>
-      ${stuck + review.length ? `<div><b class="meh">${stuck + review.length}</b><span>need you: see below</span></div>` : ""}
+      ${stuck + review.length + asks.length ? `<div><b class="meh">${stuck + review.length + asks.length}</b><span>need you: see below</span></div>` : ""}
       ${relPct != null ? `<div><b>${relPct}%</b><span>of ${plural(a.releases, "release")} fully checked${sweep && eta ? ` · done in about ${plural(eta, "hour")}` : ""}</span></div>` : ""}
       ${filePct != null ? `<div><b>${filePct}%</b><span>of ${plural(lib, "file")} quick-read in 30 days${fileLeft ? ` · done in about ${fileHours < 1 ? "an hour" : plural(fileHours, "hour")}` : ""}</span></div>` : ""}
     </div>`;
@@ -966,6 +967,40 @@ async function fileStats() {
     <div class="tablewrap"><table class="ptable"><thead><tr><th>Found</th><th>File</th><th></th></tr></thead><tbody>
     ${review.map(r => `<tr><td class="muted">${esc(when(r.at))}</td><td title="${esc(r.file)}">${esc(r.title)}<div class="muted small">${esc(r.file)}</div></td>
       <td class="actions"><button class="btn primary" data-qjob="replace-file ${esc(r.id)}" title="Blocklist this release in ${App(r.app)} and fetch another">Replace</button> <button class="btn" data-qjob="keep-file ${esc(r.id)}" title="It plays fine: leave it, read again in 30 days">Keep</button></td></tr>`).join("")}</tbody></table></div>`;
+
+  // viewers' reports (the "Report a problem" page): a wrong movie or episode waits for you
+  const KIND = { stops: "Stops or hangs", language: "Wrong language", wrong: "Wrong movie or episode" };
+  const fact = r => {
+    const f = c => r.findings.find(x => x.code === c);
+    const len = f("length_off") || f("length_ok");
+    if (len) { const [a, b] = len.detail.split("/"); return `File runs ${a} min, should be about ${b}`; }
+    const z = f("log_zeros") || f("zeros_at_stop") || f("ends_at_stop");
+    if (z) return z.code === "log_zeros" ? `Zeros served while playing${+z.detail ? ` at minute ${z.detail}` : ""}` : `Broken at minute ${z.detail}, where they stopped`;
+    if (f("quick_read_stops")) return "The quick read stops early";
+    if (f("audio_missing")) return `No ${(f("wanted") || {}).detail || ""} audio${f("audio_missing").detail ? `: ${f("audio_missing").detail}` : ""}`;
+    if (f("audio_not_default")) return "The language is there, just not first";
+    if (f("converted")) return "File reads fine; Emby converted it for their device";
+    if (f("fine_at_stop") || f("quick_read_ok")) return "File reads fine";
+    if (f("cant_read")) return "Couldn't be read just then";
+    return "";
+  };
+  const answer = r => ({ waiting: `<span class="meh">Waits for you</span>`, replaced: r.by_admin ? "Replaced by you" : "Replaced",
+    manual: `<span class="meh">Pick another in Sonarr or Radarr</span>`, dismissed: "Kept by you", gone: "Already replaced", failed: `<span class="meh">Replace failed</span>`,
+    limit: "Too many reports that day", limit_replace: "Daily replacements used up", checking: "Being checked" }[r.status]
+    || ({ damaged: "Damaged, kept", fine: "File is fine", language_missing: "No language, kept",
+      language_ok: "Fine", unknown: "Couldn't tell" }[r.verdict] || "–"));
+  const askTable = `<p class="lead-s">${asks.length === 1 ? "A viewer says this is" : "Viewers say these are"} the wrong movie or episode. Only a person can tell for sure: play a minute of it. Replace blocklists the release and fetches another; Keep leaves it.</p>
+    <div class="tablewrap"><table class="ptable"><thead><tr><th>Reported</th><th>Title</th><th>Check</th><th></th></tr></thead><tbody>
+    ${asks.map(r => `<tr><td class="muted">${esc(when(r.at))}<div class="small">${esc(r.name)}</div></td><td title="${esc(r.file)}">${esc(r.title)}${r.note ? `<div class="muted small">“${esc(r.note)}”</div>` : ""}</td>
+      <td class="muted">${esc(fact(r)) || "–"}</td>
+      <td class="actions"><button class="btn primary" data-qjob="report-replace ${esc(r.id)}" title="Blocklist this release and fetch another">Replace</button> <button class="btn" data-qjob="report-dismiss ${esc(r.id)}" title="It's the right one: leave it">Keep</button></td></tr>`).join("")}</tbody></table></div>`;
+  const nRep = reports.filter(r => r.status === "replaced").length;
+  const viewers = reports.length || d.reports_on ? fold("files.reports", "Reports from viewers",
+    reports.length ? `${plural(reports.length, "report")} in 30 days${nRep ? ` · ${nRep} replaced` : ""}` : "none in 30 days", `
+    <p class="lead-s">What the people who watch reported on the Report a problem page, and what ninjarr found when it checked the file.${d.reports_on ? "" : " The page is off now (Settings → Report a problem)."}</p>
+    ${reports.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>Title</th><th>Problem</th><th>Found</th><th>Result</th></tr></thead><tbody>
+      ${reports.map(r => `<tr><td class="muted">${esc(when(r.at))}<div class="small">${esc(r.name)}</div></td><td title="${esc(r.file)}">${esc(r.title)}${r.note ? `<div class="muted small">“${esc(r.note)}”</div>` : ""}</td>
+        <td class="muted">${KIND[r.kind]}</td><td class="muted">${esc(fact(r)) || "–"}</td><td>${answer(r)}</td></tr>`).join("")}</tbody></table></div>` : ""}`) : "";
 
   const how = fold("files.how", "How the checks work", "three checks, all the time", `
     <h3 class="sub">Full check, by AIOStreams</h3>
@@ -995,10 +1030,11 @@ async function fileStats() {
 
   return `<p class="lead-s">Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them and has Sonarr or Radarr fetch a working copy, so you don't have to.</p>
     ${tiles}
-    ${needs.length || review.length ? `<div class="wchap"><h2 class="chap">What needs you</h2></div>${review.length ? reviewTable : ""}${review.length && needs.length ? `<div style="height:16px"></div>` : ""}${needs.length ? table(needs) : ""}` : ""}
+    ${needs.length || review.length || asks.length ? `<div class="wchap"><h2 class="chap">What needs you</h2></div>${[asks.length && askTable, review.length && reviewTable, needs.length && table(needs)].filter(Boolean).join(`<div style="height:16px"></div>`)}` : ""}
     <div class="wchap"><h2 class="chap">Replaced in the last 30 days</h2></div>
     ${found.some(f => f.state !== "stuck") ? table(found.filter(f => f.state !== "stuck")) : `<p class="lead-s">Nothing damaged found in the last 30 days.</p>`}
     ${button}
+    ${viewers}
     ${how}`;
 }
 
@@ -1464,6 +1500,10 @@ function settingsForm(s) {
     sites: { title: "Other web apps", lead: "Reach other web apps in your home, also on other machines, at their own address on your domain.",
       more: "Caddy, which already brings Emby and Seerr to your domain, passes the visits on to the app, with HTTPS. Point each name at your home like emby. and the others; the certificate comes by itself. Needs a domain under Away from home.",
       body: `<div id="sites">${(s.sites || []).map(x => siteEntry(x, false)).join("")}</div><div class="adder"><button type="button" class="btn" id="addsite">Add a web app</button></div>` },
+    reports: { title: "Report a problem", lead: "A page where the people who watch can report a movie or episode that won't play, is in the wrong language, or is the wrong one.",
+      more: "They sign in with their Emby login. ninjarr checks the file, and they can have a damaged copy or one without your language replaced themselves: at most 3 a day each. A wrong movie or episode waits for you under Stats → Files. Every report and replacement shows there.",
+      body: `<label class="check"><input type="checkbox" name="reports" ${s.reports ? "checked" : ""}><span>Turn on the Report a problem page</span></label>
+      <p class="small muted" style="margin:-6px 0 14px">On your home network at port 1338${s.domain ? `, and from anywhere at <b>help.${esc(s.domain)}</b> (point that name at your home like emby.)` : `; with a domain under Away from home, also from anywhere at help.<i>domain</i>`}. Share that address with the people who watch.</p>` },
     updates: { title: "Security updates", lead: "The server's operating system (Debian) installs security fixes by itself every night.",
       more: "Only security fixes, from Debian. Docker is left out: it updates together with ninjarr, because updating it restarts every container. Some fixes (the Linux kernel) only take effect after a restart.",
       body: `<label class="check"><input type="checkbox" name="auto_reboot" ${s.auto_reboot ? "checked" : ""}><span>Restart the server at about 04:45 when an update needs it</span></label>
@@ -1572,7 +1612,7 @@ function collect(root) {
     iptv_epg_url: v("iptv_epg_url"), iptv_max_streams: v("iptv_max_streams"),
     discord_webhook: v("discord_webhook"), domain: v("domain"), acme_email: v("acme_email"), dojo_https: v("dojo_https"),
     backup_schedule: on === undefined ? undefined : on ? "daily" : "off", backup_keep: v("backup_keep"),
-    auto_reboot: v("auto_reboot"),
+    auto_reboot: v("auto_reboot"), reports: v("reports"),
   };
 }
 // the one-line summary each folded section shows
@@ -1593,11 +1633,12 @@ function summaries(c) {
     notify: [S.pushOn ? "This device" : "", c.discord_webhook ? "Discord" : ""].filter(Boolean).join(" · ") || "Off",
     remote: c.domain ? esc(c.domain) : "Home network only",
     sites: (c.sites || []).filter(x => x.host.trim()).map(x => esc(x.host.trim())).join(", ") || "None",
+    reports: c.reports ? `On · port 1338${c.domain ? ` and help.${esc(c.domain)}` : ""}` : "Off",
     backup: c.backup_schedule === "off" ? `<span class="meh">Off</span>` : `Nightly · keeps ${esc(c.backup_keep)}`,
     updates: c.auto_reboot ? "Automatic · restarts by itself at 04:45 when needed" : "Automatic · you restart when Home asks",
   };
 }
-const SECTIONS = ["usenet", "indexers", "language", "subtitles", "livetv", "remote", "sites", "notify", "backup", "updates", "tz"];
+const SECTIONS = ["usenet", "indexers", "language", "subtitles", "livetv", "remote", "sites", "reports", "notify", "backup", "updates", "tz"];
 async function pageSettings() {
   const el = $("#page");
   el.innerHTML = `<div class="sk-stack">${SECTIONS.map(() => sk(64)).join("")}</div>`;

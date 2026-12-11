@@ -44,3 +44,19 @@ def test_a_failed_release_that_came_back_counts_as_healed():
     out = stack.compute_stack(raw(now, sonarr_history=[grab, fail, back]))
     assert out["healing"] == {"failed": 1, "replaced": 1, "waiting_count": 0, "waiting": []}
     assert out["indexers"][0]["indexer"] == "Example (Prowlarr)" and out["indexers"][0]["failed"] == 1
+
+
+def test_a_season_pack_marked_failed_counts_once_and_only_missing_episodes_wait():
+    # ninjarr replaced one bad episode of an imported pack: Sonarr logs the failure for every episode,
+    # but only E02's file was deleted, and nothing has come back for it yet
+    now = time.time()
+    show = {"title": "Sample Show", "titleSlug": "sample-show"}
+    fails = [{"eventType": "downloadFailed", "downloadId": "p1", "episodeId": n, "date": iso(now - 3600), "series": show,
+              "episode": {"seasonNumber": 1, "episodeNumber": n, "hasFile": n != 2}} for n in (1, 2, 3)]
+    single = {"eventType": "downloadFailed", "downloadId": "s1", "episodeId": 9, "date": iso(now - 3600), "series": show,
+              "episode": {"seasonNumber": 1, "episodeNumber": 9, "hasFile": False}}
+    film = {"eventType": "downloadFailed", "downloadId": "m1", "movieId": 4, "date": iso(now - 3600),
+            "movie": {"title": "Sample Film", "titleSlug": "sample-film-4", "hasFile": True}}
+    h = stack.compute_stack(raw(now, sonarr_history=fails + [single], radarr_history=[film]))["healing"]
+    assert (h["failed"], h["replaced"], h["waiting_count"]) == (3, 1, 2)
+    assert [w["title"] for w in h["waiting"]] == ["Sample Show (2 episodes)"]

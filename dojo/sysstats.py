@@ -11,7 +11,7 @@ from datetime import datetime
 
 NAMES = {"aiostreams": "AIOStreams", "prowlarr": "Prowlarr", "sonarr": "Sonarr", "radarr": "Radarr",
          "bazarr": "Bazarr", "emby": "Emby", "seerr": "Seerr", "dojo": "Dojo", "dispatcharr": "Dispatcharr",
-         "caddy": "Caddy"}
+         "caddy": "Caddy", "reports": "Report a problem page"}
 
 # who looks up what: names seen while Docker's DNS piled up, and the apps that use them
 WHO = [("servarr.com", "Sonarr, Radarr or Prowlarr"), ("sonarr.tv", "Sonarr"), ("radarr.video", "Radarr"),

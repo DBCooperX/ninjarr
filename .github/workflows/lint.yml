@@ -25,7 +25,7 @@ jobs:
         run: |
           mkdir -p .state/caddy && touch .state/aiostreams.env && printf 'services: {}\n' > .state/compose.override.yml
           docker compose --project-directory compose --env-file versions.env --env-file ninjarr.env.example -f compose/stack.yml -f .state/compose.override.yml config >/dev/null
-          docker compose --project-directory compose --env-file versions.env --env-file ninjarr.env.example -f compose/stack.yml -f .state/compose.override.yml --profile proxy --profile iptv config >/dev/null
+          docker compose --project-directory compose --env-file versions.env --env-file ninjarr.env.example -f compose/stack.yml -f .state/compose.override.yml --profile proxy --profile iptv --profile reports config >/dev/null
       - name: build dojo image
         run: docker build -t ninjarr-dojo-ci ./dojo
 

@@ -119,8 +119,38 @@ def cutcheck_entries(days=7):
         p = ln.split("\t")
         if len(p) in (5, 6) and p[0].isdigit() and int(p[0]) >= since and p[2] in ("replaced", "manual"):
             out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]), "file": p[4],
-                        "by": "playback" if len(p) == 6 and p[5] == "playback" else "read"})
+                        "by": p[5] if len(p) == 6 and p[5] in ("playback", "report") else "read"})
     return sorted(out, key=lambda e: -e["at"])
+
+
+REPORT_KINDS = ("stops", "language", "wrong")
+REPORT_STATUS = ("checking", "done", "waiting", "replaced", "manual", "dismissed", "gone", "limit", "limit_replace", "failed")
+REPORT_VERDICTS = ("damaged", "fine", "language_missing", "language_ok", "ask_admin", "unknown")
+
+
+def viewer_reports(days=30):
+    """Problem reports from the "Report a problem" page and the host's answer to each (lib/reports.sh),
+    newest first. Every field is checked: the page that started them faces the internet."""
+    out, since = [], time.time() - days * 86400
+    d = STATE / "reports" / "out"
+    for f in d.glob("*.json") if d.exists() else []:
+        try:
+            r = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(r, dict) or not isinstance(r.get("at"), int) or r["at"] < since:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{16}", str(r.get("id"))) or r.get("kind") not in REPORT_KINDS or r.get("status") not in REPORT_STATUS:
+            continue
+        findings = [{"code": str(x.get("code"))[:40], "detail": str(x.get("detail") or "")[:300]}
+                    for x in r.get("findings") or [] if isinstance(x, dict)]
+        out.append({"id": r["id"], "at": r["at"], "name": str(r.get("name") or "?")[:64], "kind": r["kind"],
+                    "title": str(r.get("title") or "")[:200], "file": str(r.get("file") or "")[:300],
+                    "note": str(r.get("note") or "")[:300], "status": r["status"],
+                    "verdict": r.get("verdict") if r.get("verdict") in REPORT_VERDICTS else None, "findings": findings,
+                    "replaced_at": r.get("replaced_at") if isinstance(r.get("replaced_at"), int) else None,
+                    "by_admin": r.get("by_admin") is True})
+    return sorted(out, key=lambda r: -r["at"])
 
 
 def library_check():

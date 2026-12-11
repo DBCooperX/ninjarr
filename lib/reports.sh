@@ -1,0 +1,369 @@
+# shellcheck shell=bash
+# ninjarr — problem reports from the people who watch (the "Report a problem" page, dojo/report.py).
+#
+# Someone signs in there with their Emby login, picks what they watched and says what went wrong:
+# it stops or hangs, it's in the wrong language, or it's the wrong movie or episode. The page can't
+# do anything itself: it drops the report into .state/reports/queue/<id>, a systemd path unit
+# notices and runs `bootstrap.sh run-reports`, and the host looks into it with the same checks
+# ninjarr uses on its own (lib/cutcheck.sh):
+#
+#   stops or hangs   AIOStreams' log for zeros it served in that file, a read around the spot where
+#                    they stopped (Emby keeps the position), the quick read (start, middle, end), and
+#                    Emby's own log of that play (converted? "file ended prematurely"?)
+#   wrong language   the file's audio tracks against ninjarr's preferred language
+#   wrong title      the file's length against Sonarr/Radarr's; always waits for you in Dojo
+#
+# The answer goes to .state/reports/out/<id>.json, which the page shows. A damaged file or a missing
+# language comes with a Replace button: the release is blocklisted in Sonarr/Radarr and another one
+# is searched for (cut_replace), at most REPORT_REPLACE_PER_USER (3) per person a day and
+# CUTCHECK_MAX_DAY (10) from reports a day in all. Dojo lists every report (Stats → Files).
+#
+# .state/reports/queue/<id>   {"action":"check","id":…,"user":…,"item":…,"kind":"stops|language|wrong","note":…}
+#                             {"action":"replace","id":…,"user":…}   (written by the page; read once, then removed)
+# .state/reports/out/<id>.json  the report and its answer (30 days)
+
+REPORTS_DIR="$ROOT/.state/reports"
+REPORT_REPLACE_PER_USER=3     # replacements one person can ask for in 24 hours
+REPORT_CHECKS_PER_USER=12     # reports one person can hand in in 24 hours (each costs a few reads)
+REPORT_KEEP_DAYS=30
+
+# ISO 639 codes Emby gives an audio track, by the language names ninjarr's settings use
+report_lang_codes() {
+  case "$1" in
+    German) echo "ger deu de" ;; French) echo "fre fra fr" ;; Spanish) echo "spa es" ;; Italian) echo "ita it" ;;
+    Dutch) echo "dut nld nl" ;; Portuguese) echo "por pt" ;; Polish) echo "pol pl" ;; Swedish) echo "swe sv" ;;
+    Danish) echo "dan da" ;; Norwegian) echo "nor nob nno no nb" ;; Finnish) echo "fin fi" ;; Czech) echo "cze ces cs" ;;
+    Hungarian) echo "hun hu" ;; Turkish) echo "tur tr" ;; Russian) echo "rus ru" ;; Japanese) echo "jpn ja" ;;
+    Korean) echo "kor ko" ;; Chinese) echo "chi zho zh" ;; Greek) echo "gre ell el" ;; English) echo "eng en" ;;
+    *) echo "" ;;
+  esac
+}
+
+report_emby() { # report_emby PATH — GET from Emby with ninjarr's key
+  [[ -n "${EMBY_API_KEY:-}" ]] || return 1
+  http GET "${EMBY:-http://localhost:8096/emby}$1" "" -H "X-Emby-Token: $EMBY_API_KEY"
+}
+
+# report_write ID JSON — the answer for the page (and Dojo), written whole
+report_write() {
+  local f="$REPORTS_DIR/out/$1.json"
+  printf '%s\n' "$2" >"$f.tmp" && mv -f "$f.tmp" "$f"
+}
+
+# report_count USER FIELD SECONDS — this person's reports (FIELD=at) or replacements (FIELD=replaced_at) lately
+report_count() {
+  local since=$(( $(date +%s) - $3 ))
+  find "$REPORTS_DIR/out" -maxdepth 1 -name '*.json' -mmin -2880 -print0 2>/dev/null \
+    | xargs -0 -r cat 2>/dev/null \
+    | jq -s --arg u "$1" --arg k "$2" --argjson s "$since" '[.[] | select(.user == $u and ((.[$k] // 0) >= $s))] | length' 2>/dev/null || echo 0
+}
+
+# report_replaced_today — replacements reports asked for in 24 hours, everyone together
+report_replaced_today() {
+  local since=$(( $(date +%s) - 86400 ))
+  find "$REPORTS_DIR/out" -maxdepth 1 -name '*.json' -mmin -2880 -print0 2>/dev/null \
+    | xargs -0 -r cat 2>/dev/null \
+    | jq -s --argjson s "$since" '[.[] | select((.replaced_at // 0) >= $s and .status == "replaced")] | length' 2>/dev/null || echo 0
+}
+
+# report_window LINK OFFSET — reads 1 MB at a time from 4 MB before OFFSET to 4 MB after it.
+# Prints "zeros MB" (a solid block of zeros there), "ends MB" (nothing more to read there, before
+# the file's end) or "ok"; fails when AIOStreams doesn't answer at all.
+report_window() {
+  local f=$1 off=$2 size e start mb n buf got=0
+  size=$(stat -Lc %s "$f" 2>/dev/null) || return 1
+  e=$(cut_mkv_end "$f"); [[ "$e" =~ ^[0-9]+$ ]] && (( e > 8388608 && e < size )) && size=$e
+  start=$(( off / 1048576 - 4 )); (( start < 0 )) && start=0
+  buf=$(mktemp) || return 1
+  for (( mb = start; mb <= start + 8 && mb * 1048576 < size; mb++ )); do
+    if ! timeout 60 dd if="$f" of="$buf" bs=1M skip="$mb" count=1 status=none 2>/dev/null; then continue; fi
+    n=$(stat -c %s "$buf"); got=1
+    if (( n == 0 && (mb + 1) * 1048576 < size )); then rm -f "$buf"; printf 'ends %s' "$mb"; return 0; fi
+    if (( n >= 262144 )) && cut_zero_run "$buf"; then rm -f "$buf"; printf 'zeros %s' "$mb"; return 0; fi
+  done
+  rm -f "$buf"
+  (( got )) || return 1
+  printf 'ok'
+}
+
+# report_log_zeros LINK SINCE — offsets AIOStreams logged serving zeros in this file since SINCE
+# (epoch), that still read as zeros (cut_log_holes' pattern, matched by the file's size or MKV end)
+report_log_zeros() {
+  local tgt=$1 since=$2 size e off out=""
+  command -v docker >/dev/null || return 0
+  size=$(stat -Lc %s "$tgt" 2>/dev/null) || return 0
+  e=$(cut_mkv_end "$tgt")
+  while read -r s off; do
+    [[ -n "$off" ]] || continue
+    [[ "$s" == "$size" || "$s" == "$e" ]] || continue
+    cut_zeros "$tgt" "$off" 48 && out+="$off "
+  done < <(docker logs aiostreams --since "$since" 2>&1 \
+    | grep -oE 'serves damage as it is from [0-9]+: tracker lost the structure; tracker: bad element id at [0-9]+ under \[[0-9]+\.\.Some\([0-9]+\)[^]]*\]: 0{32} \| 0{32}' \
+    | sed -E 's/.*bad element id at ([0-9]+) under \[[0-9]+\.\.Some\(([0-9]+)\).*/\2 \1/' | sort -u)
+  printf '%s' "${out% }"
+}
+
+# report_emby_log EMBYPATH — what Emby's own logs of playing this file (3 days) say:
+# "converted" / "repackaged" (how it played) and "ended" (ffmpeg: the file ended prematurely or
+# held broken data), space-separated
+report_emby_log() {
+  local dir="$NINJARR_DATA/appdata/emby/logs" f out=""
+  [[ -d "$dir" ]] || return 0
+  while IFS= read -r f; do
+    case ${f##*/} in
+      ffmpeg-transcode-*) [[ " $out " == *" converted "* ]] || out+=" converted" ;;
+      ffmpeg-remux-*|ffmpeg-directstream-*) [[ " $out " == *" repackaged "* ]] || out+=" repackaged" ;;
+    esac
+    if grep -qsE 'File ended prematurely|Invalid data found when processing input|Truncating packet' "$f"; then
+      [[ " $out " == *" ended "* ]] || out+=" ended"
+    fi
+  done < <(find "$dir" -maxdepth 1 -name 'ffmpeg-*.txt' -mtime -3 -print0 2>/dev/null | xargs -0 -r grep -lsF -- "$1" 2>/dev/null)
+  printf '%s' "${out# }"
+}
+
+# report_arr_minutes EMBYPATH — how long Sonarr/Radarr say this episode or movie runs (minutes)
+report_arr_minutes() {
+  local p=$1
+  case $p in
+    /library/tv/*)
+      arr_use sonarr; [[ -n "${API_KEY:-}" ]] || return 0
+      api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .runtime) // empty' ;;
+    /library/movies/*)
+      arr_use radarr; [[ -n "${API_KEY:-}" ]] || return 0
+      api GET "$BASE/movie" | jq -r --arg p "$p" 'first(.[] | select(.movieFile.path? == $p) | .runtime) // empty' ;;
+  esac
+}
+
+# report_check JSON — looks into a new report and writes its answer
+report_check() {
+  local req=$1 id uid item kind note now user item_json name title path link tgt=""
+  id=$(jq -r .id <<<"$req"); uid=$(jq -r .user <<<"$req"); item=$(jq -r .item <<<"$req")
+  kind=$(jq -r .kind <<<"$req"); note=$(jq -r '.note // ""' <<<"$req" | tr -d '\000-\037' | cut -c1-300)
+  [[ "$item" =~ ^[0-9a-f]{1,32}$ && "$kind" =~ ^(stops|language|wrong)$ ]] || return 1
+  [[ -e "$REPORTS_DIR/out/$id.json" ]] && return 1          # an id is used once
+  now=$(date +%s)
+  # who and what, from Emby itself (the page's word isn't taken for either)
+  user=$(report_emby "/Users/$uid") || return 1
+  name=$(jq -r '.Name // empty' <<<"$user"); [[ -n "$name" ]] || return 1
+  local base; base=$(jq -n --arg id "$id" --arg u "$uid" --arg n "$name" --arg i "$item" --arg k "$kind" --arg note "$note" --argjson at "$now" \
+    '{id: $id, user: $u, name: $n, item: $i, kind: $k, note: $note, at: $at, status: "checking", findings: []}')
+  if (( $(report_count "$uid" at 86400) >= REPORT_CHECKS_PER_USER )); then
+    report_write "$id" "$(jq '.status = "limit" | .verdict = "unknown" | .title = "–"' <<<"$base")"; return 0
+  fi
+  item_json=$(report_emby "/Users/$uid/Items/$item?Fields=Path,MediaSources,MediaStreams,ProductionYear") \
+    || { report_write "$id" "$(jq '.status = "done" | .verdict = "unknown" | .title = "–" | .findings = [{code: "no_item"}]' <<<"$base")"; return 0; }
+  title=$(jq -r 'if .Type == "Episode" then "\(.SeriesName) S\(.ParentIndexNumber // 0 | tostring | if length < 2 then "0" + . else . end)E\(.IndexNumber // 0 | tostring | if length < 2 then "0" + . else . end) · \(.Name)"
+                 else "\(.Name)\(if .ProductionYear then " (\(.ProductionYear))" else "" end)" end' <<<"$item_json")
+  path=$(jq -r '(.MediaSources[0].Path // .Path) // empty' <<<"$item_json")
+  base=$(jq --arg t "$title" --arg p "$path" '.title = $t | .file = ($p | split("/") | last)' <<<"$base")
+  report_write "$id" "$base"                                   # the page shows "looking into it"
+  if [[ "$path" != /library/* || "$path" == *..* ]]; then
+    report_write "$id" "$(jq '.status = "done" | .verdict = "unknown" | .findings = [{code: "not_library"}]' <<<"$base")"; return 0
+  fi
+  link="$NINJARR_DATA$path"
+  tgt=$(cut_target "$link" 2>/dev/null) || tgt=""
+  local target_now=""; [[ -L "$link" ]] && target_now=$(readlink "$link")
+  base=$(jq --arg l "$target_now" '.link = $l' <<<"$base")
+  local findings='[]' verdict=fine
+  add() { findings=$(jq -c --arg c "$1" --arg d "${2:-}" '. + [{code: $c, detail: $d}]' <<<"$findings"); }
+
+  case $kind in
+    stops)
+      if [[ -z "$tgt" || ! -e "$tgt" ]]; then
+        add not_stream; verdict=unknown
+      else
+        local runtime pos size off w lz el played since
+        runtime=$(jq -r '(.MediaSources[0].RunTimeTicks // .RunTimeTicks // 0) / 10000000 | floor' <<<"$item_json")
+        pos=$(jq -r '(.UserData.PlaybackPositionTicks // 0) / 10000000 | floor' <<<"$item_json")
+        played=$(jq -r '.UserData.LastPlayedDate // empty' <<<"$item_json")
+        size=$(stat -Lc %s "$tgt" 2>/dev/null || echo 0)
+        # 1 · what AIOStreams logged while serving it (from an hour before their last play, at most 3 days)
+        since=$(date -d "${played:-@0}" +%s 2>/dev/null || echo 0); since=$(( since - 3600 ))
+        (( since < now - 3 * 86400 )) && since=$(( now - 3 * 86400 ))
+        lz=$(report_log_zeros "$tgt" "$since")
+        if [[ -n "$lz" ]]; then
+          off=${lz%% *}
+          add log_zeros "$(( runtime > 0 && size > 0 ? off * runtime / size / 60 : 0 ))"; verdict=damaged
+        fi
+        # 2 · around the spot where they stopped
+        if (( pos > 0 && runtime > 0 && size > 0 )); then
+          off=$(( size * pos / runtime ))
+          if w=$(report_window "$tgt" "$off"); then
+            case $w in
+              zeros*) add zeros_at_stop "$(( pos / 60 ))"; verdict=damaged ;;
+              ends*)  add ends_at_stop "$(( pos / 60 ))"; verdict=damaged ;;
+              ok)     add fine_at_stop "$(( pos / 60 ))" ;;
+            esac
+          else
+            add cant_read; [[ $verdict == damaged ]] || verdict=unknown
+          fi
+        fi
+        # 3 · the quick read: start, middle, end
+        if [[ $verdict != unknown ]]; then
+          local r=0; cut_probe "$tgt" || r=$?
+          case $r in
+            0) add quick_read_ok ;;
+            1) add quick_read_stops; verdict=damaged ;;
+            2) add cant_read; [[ $verdict == damaged ]] || verdict=unknown ;;
+          esac
+        fi
+        # 4 · Emby's log of the play: how it played, and whether ffmpeg ran out of video
+        el=$(report_emby_log "$path")
+        [[ " $el " == *" converted "* ]] && add converted
+        [[ " $el " == *" repackaged "* && " $el " != *" converted "* ]] && add repackaged
+        if [[ " $el " == *" ended "* ]]; then
+          add ffmpeg_ended
+          # on its own it isn't proof (a player that gives up can cut ffmpeg off), but with a read
+          # that couldn't get through it is
+          [[ $verdict == unknown ]] && verdict=damaged
+        fi
+        (( pos > 0 )) || add no_position
+      fi ;;
+    language)
+      local want codes have
+      want=${PREFERRED_LANGUAGE:-German}
+      if [[ "${want,,}" == none ]]; then add no_language_set; verdict=unknown
+      else
+        codes=" $(report_lang_codes "$want") ${want,,} "
+        have=$(jq -r '[.MediaStreams[]? | select(.Type == "Audio") | {l: ((.Language // "") | ascii_downcase), d: (.IsDefault // false), t: (.DisplayTitle // "")}]' <<<"$item_json")
+        local hit def tracks
+        hit=$(jq -r --arg c "$codes" '[.[] | select(.l as $l | $l != "" and ($c | contains(" " + $l + " ")))] | length' <<<"$have")
+        def=$(jq -r --arg c "$codes" '[.[] | select(.l as $l | .d and $l != "" and ($c | contains(" " + $l + " ")))] | length' <<<"$have")
+        tracks=$(jq -r '[.[] | .t] | join(", ")' <<<"$have")
+        if (( hit == 0 )); then add audio_missing "$tracks"; verdict=language_missing
+        elif (( def == 0 )); then add audio_not_default "$tracks"; verdict=language_ok
+        else add audio_present "$tracks"; verdict=language_ok; fi
+        findings=$(jq -c --arg w "$want" '. + [{code: "wanted", detail: $w}]' <<<"$findings")
+      fi ;;
+    wrong)
+      local fmin amin
+      fmin=$(jq -r '(.MediaSources[0].RunTimeTicks // .RunTimeTicks // 0) / 600000000 | floor' <<<"$item_json")
+      amin=$(report_arr_minutes "$path" 2>/dev/null || true)
+      if [[ "$amin" =~ ^[0-9]+$ ]] && (( amin > 0 && fmin > 0 )); then
+        if (( fmin * 100 < amin * 75 || fmin * 100 > amin * 135 )); then add length_off "$fmin/$amin"; else add length_ok "$fmin/$amin"; fi
+      fi
+      verdict=ask_admin ;;
+  esac
+  local status="done"; [[ $verdict == ask_admin ]] && status=waiting
+  report_write "$id" "$(jq --arg v "$verdict" --arg s "$status" --argjson f "$findings" --argjson t "$(date +%s)" \
+    '.verdict = $v | .status = $s | .findings = $f | .checked_at = $t | .replaceable = ($v == "damaged" or $v == "language_missing")' <<<"$base")"
+}
+
+# report_replace ID [ADMIN] — blocklists the release behind a report and searches for another.
+# From the page only for a damaged file or a missing language, within the limits; from Dojo
+# (ADMIN=1, jobs report-replace) for any report.
+report_replace() {
+  local id=$1 admin=${2:-0} f r uid link now out state title app
+  f="$REPORTS_DIR/out/$id.json"
+  r=$(cat "$f" 2>/dev/null) || return 1
+  uid=$(jq -r .user <<<"$r"); now=$(date +%s)
+  if [[ "$(jq -r .status <<<"$r")" =~ ^(replaced|manual|dismissed)$ ]]; then return 0; fi
+  if (( ! admin )); then
+    [[ "$(jq -r '.replaceable // false' <<<"$r")" == true && "$(jq -r .status <<<"$r")" == "done" ]] || return 1
+    if (( $(report_count "$uid" replaced_at 86400) >= REPORT_REPLACE_PER_USER || $(report_replaced_today) >= CUTCHECK_MAX_DAY )); then
+      report_write "$id" "$(jq '.status = "limit_replace"' <<<"$r")"; return 0
+    fi
+  fi
+  # the library link this report is about: the one Emby named, if it still points where it did
+  link=$(report_link "$r") || { report_write "$id" "$(jq --argjson t "$now" '.status = "gone" | .replaced_at = $t' <<<"$r")"; return 0; }
+  out=$(cut_replace "$link") || { report_write "$id" "$(jq '.status = "failed"' <<<"$r")"; return 1; }
+  IFS=$'\t' read -r state title app <<<"$out"
+  case $state in
+    replaced|manual)
+      cut_log "$app" "$state" "$title" "${link##*/}" report
+      printf '%s\t%s\t%s\t%s\n' "$now" "$state" "$link" "$(readlink "$link" 2>/dev/null)" >>"$ROOT/.state/cutcheck.checked" ;;
+  esac
+  report_write "$id" "$(jq --arg s "$state" --argjson t "$now" --arg a "$app" --argjson adm "$admin" \
+    '.status = $s | .replaced_at = $t | .app = $a | .by_admin = ($adm == 1)' <<<"$r")"
+}
+
+# report_link REPORT — the library link of a report's file, if it still points where it did then
+report_link() {
+  local r=$1 item uid path link
+  item=$(jq -r .item <<<"$r"); uid=$(jq -r .user <<<"$r")
+  path=$(report_emby "/Users/$uid/Items/$item?Fields=Path,MediaSources" | jq -r '(.MediaSources[0].Path // .Path) // empty') || return 1
+  [[ "$path" == /library/* && "$path" != *..* ]] || return 1
+  link="$NINJARR_DATA$path"
+  [[ -L "$link" && "$(readlink "$link")" == "$(jq -r '.link // ""' <<<"$r")" ]] || return 1
+  printf '%s' "$link"
+}
+
+# run-reports — started by ninjarr-reports.path when the page hands something in
+run_reports() {
+  local q id raw action
+  mkdir -p "$REPORTS_DIR/queue" "$REPORTS_DIR/out"
+  exec 8>"$REPORTS_DIR/.lock"
+  flock -n 8 || return 0
+  while :; do
+    q=$(find "$REPORTS_DIR/queue" -maxdepth 1 -mindepth 1 -not -type d -not -name '.*' -printf '%T@ %p\n' 2>/dev/null | sort -n | head -n 1 | cut -d' ' -f2-)
+    [[ -n "$q" ]] || break
+    # out of the page's reach first, and never through a link it planted
+    mv -f "$q" "$REPORTS_DIR/.taking" 2>/dev/null || continue
+    if [[ -L "$REPORTS_DIR/.taking" || ! -f "$REPORTS_DIR/.taking" ]]; then rm -f "$REPORTS_DIR/.taking"; continue; fi
+    raw=$(head -c 4096 "$REPORTS_DIR/.taking"); rm -f "$REPORTS_DIR/.taking"
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$raw" || continue
+    id=$(jq -r '.id // ""' <<<"$raw"); action=$(jq -r '.action // ""' <<<"$raw")
+    [[ "$id" =~ ^[0-9a-f]{16}$ && "$(jq -r '.user // ""' <<<"$raw")" =~ ^[0-9a-f]{32}$ ]] || continue
+    case $action in
+      check) report_check "$raw" || true ;;
+      replace)
+        # only the person who reported it
+        [[ "$(jq -r .user "$REPORTS_DIR/out/$id.json" 2>/dev/null)" == "$(jq -r .user <<<"$raw")" ]] || continue
+        report_replace "$id" 0 || true ;;
+    esac
+  done
+  # answers older than 30 days go
+  find "$REPORTS_DIR/out" -maxdepth 1 -name '*.json' -mtime +"$REPORT_KEEP_DAYS" -delete 2>/dev/null || true
+}
+
+# report-replace|report-dismiss ID — Dojo's buttons for a report that waits for you
+report_admin() {
+  local cmd=$1 id=${2:-} f r
+  [[ "$id" =~ ^[0-9a-f]{16}$ ]] || die "not a report: $id"
+  f="$REPORTS_DIR/out/$id.json"
+  r=$(cat "$f" 2>/dev/null) || die "that report is gone — reload the page"
+  case $cmd in
+    report-dismiss)
+      report_write "$id" "$(jq --argjson t "$(date +%s)" '.status = "dismissed" | .dismissed_at = $t' <<<"$r")"
+      ok "$(jq -r .title <<<"$r"): left as it is" ;;
+    report-replace)
+      report_replace "$id" 1 || die "Sonarr or Radarr didn't answer — try again in a minute"
+      r=$(cat "$f")
+      case $(jq -r .status <<<"$r") in
+        replaced) ok "$(jq -r .title <<<"$r"): blocklisted, $(jq -r '.app | ascii_upcase[0:1] + .[1:]' <<<"$r" 2>/dev/null || echo Sonarr/Radarr) searches for another release" ;;
+        manual)   warn "$(jq -r .title <<<"$r"): it doesn't know which download it came from — pick another release there with Interactive Search" ;;
+        gone)     ok "$(jq -r .title <<<"$r") was replaced or removed meanwhile — nothing to do" ;;
+        *)        die "couldn't replace it — see $LOG" ;;
+      esac ;;
+  esac
+}
+
+# The systemd units that look into a report as soon as the page hands it in
+install_reports_runner() {
+  mkdir -p "$REPORTS_DIR/queue" "$REPORTS_DIR/out" "$REPORTS_DIR/page"
+  chmod 700 "$REPORTS_DIR"
+  command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] || return 0
+  cat >/etc/systemd/system/ninjarr-reports.service <<EOF
+[Unit]
+Description=ninjarr: look into problem reports
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$ROOT/bootstrap.sh run-reports
+EOF
+  cat >/etc/systemd/system/ninjarr-reports.path <<EOF
+[Unit]
+Description=ninjarr: watch for problem reports
+
+[Path]
+PathExistsGlob=$REPORTS_DIR/queue/*
+Unit=ninjarr-reports.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  if ! { systemctl daemon-reload && systemctl enable --now ninjarr-reports.path >/dev/null 2>&1; }; then
+    warn "could not start the problem report runner (ninjarr-reports.path)"
+  fi
+}
