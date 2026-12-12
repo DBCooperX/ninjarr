@@ -45,7 +45,7 @@ restore_app() { # restore_app APP FILE
 }
 
 app_up() { # app_up APP — pull its image, (re)start it, wait until it answers
-  spin "pulling $1 $(running_tag "$1")" compose pull "$1" || return 1
+  spin "pulling $1 $(running_tag "$1")" retry compose pull "$1" || return 1
   spin "starting $1" compose up -d --no-deps "$1" || return 1
   wait_http "${1^}" "http://localhost:$(app_port "$1")" 300
 }

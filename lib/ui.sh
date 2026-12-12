@@ -100,6 +100,19 @@ heading() { printf '\n   %s%s%s%s\n' "$W" "$B" "$1" "$X"; }
 # spin "message" command [args...] — runs the command with output to the log. A failure shows ✖,
 # or "!" with SOFT=1 in front, for steps whose failure the caller checks and explains itself.
 spin_failed() { if [[ "${SOFT:-0}" == 1 ]]; then printf '   %s!%s %s\n' "$Y" "$X" "$1"; else printf '   %s%s%s %s\n' "$R" "$CROSS" "$X" "$1"; fi; }
+# retry CMD… — run a download-type command up to 3 times (waits 15 s, then 45 s). Registries
+# (LinuxServer's lscr.io, GitHub's ghcr.io) now and then answer "429 Too Many Requests" or
+# drop a connection for a moment; a second try a little later almost always works.
+retry() {
+  local wait
+  for wait in 15 45 0; do
+    "$@" && return 0
+    (( wait )) || return 1
+    echo "ninjarr: '$*' failed — trying again in ${wait}s" >&2
+    sleep "$wait"
+  done
+}
+
 spin() {
   local msg="$1"; shift
   if [[ "$ANIMATE" != "1" ]]; then

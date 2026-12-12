@@ -446,7 +446,7 @@ compose_up() {
     local img missing=() stale=()
     for img in $(compose config --images); do
       [[ "$img" == ninjarr-dojo:local ]] && continue
-      docker pull -q "$img" >>"$LOG" 2>&1 && continue
+      retry docker pull -q "$img" >>"$LOG" 2>&1 && continue
       if docker image inspect "$img" >/dev/null 2>&1; then stale+=("${img##*/}"); else missing+=("$img"); fi
     done
     (( ${#missing[@]} )) && die "could not download ${missing[*]} — its registry didn't answer (see $LOG); try again in a few minutes"
@@ -454,7 +454,7 @@ compose_up() {
     elif (( ${#stale[@]} )); then info "the registries didn't answer for ${#stale[@]} images — all already here in the right version, nothing missing"
     else ok "images (second try)"; fi
   fi
-  if ! spin "building Dojo" compose build dojo; then
+  if ! spin "building Dojo" retry compose build dojo; then
     if docker image inspect ninjarr-dojo:local >/dev/null 2>&1; then warn "Dojo rebuild failed — keeping the existing image"
     else warn "Dojo could not be built (see log) — the rest of the stack runs without it"; fi
   fi

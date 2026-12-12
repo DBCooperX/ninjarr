@@ -20,7 +20,7 @@ web_setup() {
   code=$(printf '%06d' $(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 )))
   printf '%s' "$code" >"$ROOT/.state/setup-code"; chmod 600 "$ROOT/.state/setup-code"
 
-  if ! spin "building Dojo" compose build dojo; then
+  if ! spin "building Dojo" retry compose build dojo; then
     die "Dojo could not be built (see $LOG) — or answer the questions here: ./bootstrap.sh --terminal"
   fi
   spin "starting Dojo" compose up -d --no-deps dojo || die "Dojo could not start — see $LOG"
