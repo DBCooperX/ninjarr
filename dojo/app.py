@@ -30,7 +30,8 @@ import history
 import push
 from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
                     backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
-                    check, host_status, key_for, list_backups, parallel, setup_mode)
+                    check, host_status, key_for, list_backups, parallel, player_key, quality_dismissed, set_quality_dismissed,
+                    setup_mode)
 from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports, viewer_reports
 from stack import _core, arr_link, compute_stack, is_play, src_link, ts
 import sysstats
@@ -1661,7 +1662,25 @@ def api_watching():
     st = history.overview(start)
     if st is None:
         return jsonify(ok=False, message="Dojo can't write its data folder, so there's no watch history.")
-    return jsonify(ok=True, window=window, **st)
+    gone = quality_dismissed()
+    capped = (history.capped(start) or {}).get("players") or []
+    quality = [{**p, "key": player_key(p), "dismissed": player_key(p) in gone} for p in capped]
+    return jsonify(ok=True, window=window, quality=quality, **st)
+
+
+@app.post("/api/quality/dismiss")
+def api_quality_dismiss():
+    """Leave a player out of the quality note (a TV you can't change), or bring it back."""
+    body = request.get_json(silent=True) or {}
+    key = str(body.get("key", ""))
+    if not key.strip("|") or len(key) > 300 or "\n" in key:
+        return jsonify(ok=False, message="Pick a player."), 400
+    try:
+        set_quality_dismissed(key, bool(body.get("dismissed", True)))
+    except OSError:
+        return jsonify(ok=False, message="Dojo can't write its data folder."), 500
+    _cache.pop("health", None)
+    return jsonify(ok=True)
 
 
 # ─────────────────────────────────────────────── home: what's on, what's new, the week in numbers

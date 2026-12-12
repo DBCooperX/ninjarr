@@ -166,6 +166,31 @@ def check(group, label, status, detail="", fix=None):
     return {"group": group, "label": label, "status": status, "detail": detail, "fix": fix}
 
 
+# Players whose quality note the admin dismissed (a TV they can't change, a guest's phone…):
+# "device|app" keys, kept by Dojo itself
+QUALITY_DISMISSED = DOJO_STATE / "quality-dismissed.json"
+
+
+def player_key(p):
+    return f"{p.get('device') or ''}|{p.get('app') or ''}"
+
+
+def quality_dismissed():
+    try:
+        return set(json.loads(QUALITY_DISMISSED.read_text()))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def set_quality_dismissed(key, on):
+    keys = quality_dismissed()
+    (keys.add if on else keys.discard)(key)
+    DOJO_STATE.mkdir(parents=True, exist_ok=True)
+    tmp = DOJO_STATE / ".quality-dismissed.json"
+    tmp.write_text(json.dumps(sorted(keys)))
+    os.replace(tmp, QUALITY_DISMISSED)
+
+
 BACKUP_NAME = re.compile(r"^ninjarr-\d{8}-\d{6}\.tar\.gz$")
 
 

@@ -12,7 +12,7 @@ import requests
 import history
 import sysstats
 from common import (APPS, DATA, SERVICES, STATE, T, backup_path, cached, call, check, drive_state, env_read, get_json,
-                    host_status, list_backups, parallel)
+                    host_status, player_key, quality_dismissed, list_backups, parallel)
 
 
 def release_title(t):
@@ -238,27 +238,37 @@ def memory_check(hs):
 
 
 def quality_cap_check(env):
-    """Emby converting only because a player asked for less than the file's bitrate: the most common
-    conversion in practice, and one a setting fixes. Shown only when it took a real share of the week."""
+    """Emby converting only because a player asked for less than the file's bitrate. Emby's own limit
+    is a setting here, so that one needs you. The player's quality setting isn't: it's in each
+    player's Emby app, often on a TV or a guest's phone nobody can change, so that's only a note, and
+    a player dismissed under Stats → Watching → Playback leaves it out."""
     c = history.capped(time.time() - 7 * 86400)
     if not c or c["capped_h"] < 1 or c["pct"] < 15:
         return []
-    away = c["away_h"] >= 0.8 * c["capped_h"]
     conf = get_json("emby", "/emby/System/Configuration", env, {}) or {}
     users = get_json("emby", "/emby/Users", env, []) or []
     limited = bool(conf.get("RemoteClientBitrateLimit")) or any((u.get("Policy") or {}).get("RemoteClientBitrateLimit") for u in users)
-    share = f"Emby converted {c['pct']}% of this week's watch time ({c['capped_h']:g} h) to a lower quality"
     if limited:
         return [check("Playback", "Quality limit away from home", "warn",
-                      f"{share}, because Emby has a bitrate limit for streams away from home. Raise or clear it in Emby's "
+                      f"Emby converted {c['pct']}% of this week's watch time ({c['capped_h']:g} h) to a lower quality, "
+                      "because Emby has a bitrate limit for streams away from home. Raise or clear it in Emby's "
                       "settings for the server and for each user.", {"open": 8096, "path": "/web/index.html#!/dashboard", "label": "Open Emby"})]
-    names = [p["device"] or p["app"] for p in c["players"][:3]]
-    more = len(c["players"]) - len(names)
-    return [check("Playback", "Quality limit in the players", "warn",
-                  f"{share}{', almost all of it away from home' if away else ''}, only because the player asked for less than "
-                  f"the file has. Emby itself sets no limit, so it's the quality setting in each player's Emby app: "
-                  f"{', '.join(names)}{f' and {more} more' if more > 0 else ''}. Set it to the highest there.",
-                  {"go": "stats", "label": "Players"})]
+    gone = quality_dismissed()
+    players = [p for p in c["players"] if player_key(p) not in gone]
+    h = round(sum(p["hours"] for p in players), 1)
+    pct = round(100 * h / c["hours"]) if c["hours"] else 0
+    if h < 1 or pct < 15:
+        return []
+    away = sum(p["hours"] for p in players if p["away"]) >= 0.8 * h
+    names = [p["device"] or p["app"] for p in players[:3]]
+    more = len(players) - len(names)
+    return [check("Playback", "Quality setting in the players", "note",
+                  f"Emby converted {pct}% of this week's watch time ({h:g} h) to a lower quality"
+                  f"{', almost all of it away from home' if away else ''}, because these players asked for less than "
+                  f"the file has: {', '.join(names)}{f' and {more} more' if more > 0 else ''}. Only each player's own "
+                  "Emby app can change that (set its quality to the highest), so there's nothing to fix on the server. "
+                  "Can't change a player? Dismiss it under Players and it's left out.",
+                  {"go": "stats/playback", "label": "Players"})]
 
 
 def health_checks(env):

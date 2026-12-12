@@ -420,7 +420,9 @@ async function pageHome() {
         groups.map(g => `<div class="group-title">${esc(g)}</div><div class="checks">${d.checks.filter(c => c.group === g).map(row).join("")}</div>`).join(""))}`;
     el.querySelectorAll("[data-job]").forEach(b => b.onclick = () => runJob(b.dataset.job));
     el.querySelectorAll("[data-goto]").forEach(b => b.onclick = e => { e.preventDefault();
-      if (b.dataset.goto === "stats") { S.stab = "watching"; W.view = "stats"; } goTo(b.dataset.goto); });
+      if (b.dataset.goto.startsWith("stats")) { S.stab = "watching"; W.view = "stats"; }
+      if (b.dataset.goto === "stats/playback") { setPref("fold.watch.playback", "open"); return goTo("stats"); }
+      goTo(b.dataset.goto); });
     el.querySelectorAll("[data-home-title]").forEach(b => b.onclick = e => { e.preventDefault();
       if (!b.dataset.homeTitle) return goTo("stats");
       S.stab = "watching"; W.from = "stats"; W.view = "title"; W.grp = b.dataset.homeTitle; W.via = b.dataset.homeVia; go("stats"); });
@@ -834,6 +836,22 @@ function reasonsTable(reasons) {
   </tbody></table></div>`;
 }
 
+// Players that asked Emby for less than the file has (their own quality setting). Only that player's
+// Emby app can change it, so it's a note here, never "What needs you"; a player you can't change
+// (a TV, a guest's phone) can be dismissed, and Home's health check leaves it out.
+function qualityNote(q) {
+  if (!q || !q.length) return "";
+  const row = p => `<tr class="${p.dismissed ? "dimmed" : ""}"><td>${esc(p.device || p.app)}${p.device && p.app && p.device !== p.app ? `<div class="meta small">${esc(p.app)}</div>` : ""}</td>
+    <td class="num">${hrs(p.hours)}</td><td class="muted">${p.away ? "Away from home" : "At home"}</td>
+    <td class="actions">${p.dismissed
+      ? `<span class="muted small">Dismissed</span> <button class="btn plain small" data-qdismiss="${esc(p.key)}" data-on="0">Show again</button>`
+      : `<button class="btn small" data-qdismiss="${esc(p.key)}" data-on="1" title="You can't change this player: stop mentioning it">Dismiss</button>`}</td></tr>`;
+  return `<h3 class="sub">Quality setting in the players</h3>
+    <div class="tablewrap"><table class="ptable"><thead><tr><th>Player</th><th>Made smaller</th><th>Where</th><th></th></tr></thead>
+    <tbody>${q.map(row).join("")}</tbody></table></div>
+    <p class="cap">These players asked Emby for a lower quality than the file has, so Emby made a smaller copy while they watched. Only the player's own Emby app can change that: set its quality to the highest in its playback settings. Can't change one (a TV, a guest's phone)? Dismiss it and Home stops mentioning it.</p>`;
+}
+
 // Stats → System: the VM itself — not what's being watched. Right now, the last day or week,
 // each app against its memory ceiling and where it's heading, and DNS pile-ups if there were any.
 const gbTxt = mb => mb == null ? "–" : mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
@@ -1165,6 +1183,7 @@ async function watchStats() {
           <td class="num"><span class="${x.transcode_pct >= 50 ? "meh" : x.transcode_pct ? "" : "good"}">${x.transcode_pct}%</span></td>
           <td class="muted">${x.why ? esc(x.why[0].toUpperCase() + x.why.slice(1)) : "–"}</td></tr>`).join("")}</tbody></table></div>
       <p class="cap">Converted by Emby: the share of each player's watch time that Emby had to convert because the player can't handle the file.</p>
+      ${qualityNote(d.quality)}
       ${d.reasons.length ? `<h3 class="sub">Why Emby converts</h3>${reasonsTable(d.reasons)}<p class="cap">Tap a row to see those plays in History.</p>` : ""}`)}
     <p class="note">${since}</p>`;
 }
@@ -1295,6 +1314,10 @@ function bindWatching(el, load) {
   el.querySelectorAll("[data-hpage]").forEach(b => b.onclick = () => { W.page = +b.dataset.hpage; load(); });
   const u = $("#huser", el); if (u) u.onchange = () => { W.user = u.value; W.page = 1; load(); };
   const hw = $("#hwhy", el); if (hw) hw.onclick = () => { W.why = ""; W.page = 1; load(); };
+  el.querySelectorAll("[data-qdismiss]").forEach(b => b.onclick = async () => { b.disabled = true;
+    const r = await api("/api/quality/dismiss", { method: "POST", body: { key: b.dataset.qdismiss, dismissed: b.dataset.on === "1" } }).catch(() => null);
+    if (!r || !r.ok) { b.disabled = false; return toast((r && r.message) || "Couldn't save that. Try again.", "fail"); }
+    load(); });
   el.querySelectorAll("[data-why]").forEach(r => r.onclick = r.onkeydown = e => { if (e.type === "keydown" && e.key !== "Enter") return;
     S.stab = "history"; W.view = "history"; W.why = r.dataset.why; W.user = ""; W.q = ""; W.kind = ""; W.page = 1; window.scrollTo(0, 0); pageStats(); });
   const q = $("#hq", el); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { W.q = q.value; W.page = 1; load().then(() => { const n = $("#hq"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }); }, 350); }; }
