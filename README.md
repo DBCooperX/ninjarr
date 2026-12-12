@@ -80,7 +80,7 @@ When it's done:
 | **Seerr** | `http://<vm>:5055` | Asking for films and series |
 | **Dojo** | `http://<vm>:1337` | Everything else |
 
-One username and password works everywhere. The other apps (Sonarr, Radarr, Prowlarr, Bazarr, AIOStreams) are linked from Dojo → Server → Apps; you'll rarely need them. The only thing left for you is Emby accounts for the rest of the household.
+One username and password works everywhere. The other apps (Sonarr, Radarr, Prowlarr, Bazarr, AIOStreams) are one click away on Dojo's Home. The only thing left for you is Emby accounts for the rest of the household.
 
 ## Dojo
 
@@ -88,7 +88,7 @@ Dojo has five pages. Each one starts with at most three numbers, then only what 
 
 | Page | Answers |
 |---|---|
-| **Home** | Does anything need me? One list from every app, each item with its button. Below it: who's watching now, the week in three numbers, and the chain from request to play. |
+| **Home** | Does anything need me? One list from every app, each item with its button. Below it: every app one click away, who's watching now, the week in three numbers, and the chain from request to play. |
 | **Library** | Are the files healthy and complete? Every damaged copy and what became of it in one list, plus what's still missing, requests, indexers and the checks that run in the background. |
 | **Watching** | Who watched what, and how it played. Tap any title for its story. |
 | **Server** | Updates, backups, each app's address and memory, the VM itself, and the tools. |

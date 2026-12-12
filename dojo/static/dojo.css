@@ -658,3 +658,14 @@ h2.sgroup { margin: 30px 0 10px; font-size: 1rem; color: var(--muted); }
   .story li:not(:last-child)::after { left: calc(92px + 12px + 10px); }
   .rail .badge { left: calc(50% + 2px); }
 }
+/* Home's jump pad: every app one click away */
+.jumppad { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.jump { display: flex; align-items: center; gap: 11px; padding: 11px 13px; border: 1px solid var(--border); border-radius: var(--r); background: var(--panel); color: var(--text); text-decoration: none; min-width: 0; }
+.jump:hover { border-color: var(--border-strong); background: var(--panel-2, var(--panel)); }
+.jump .appicon { width: 30px; height: 30px; flex: none; }
+.jump span { display: flex; flex-direction: column; min-width: 0; }
+.jump b { font-weight: 600; font-size: .95rem; }
+.jump small { color: var(--muted); font-size: .78rem; line-height: 1.3; }
+@media (max-width: 640px) { .jumppad { grid-template-columns: repeat(2, minmax(0, 1fr)); } .jump small { display: none; } }
+/* phone: the section bar is one scrolling row of pills, so group labels would stretch it */
+@media (max-width: 960px) { .snav { align-items: center; } .snav .sng { display: none; } .snav a { flex: none; } }

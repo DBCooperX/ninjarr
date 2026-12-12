@@ -348,6 +348,14 @@ function appIcon(name, src = name.toLowerCase() === "dojo" ? "/static/mark.png" 
   return `<img class="appicon" src="${esc(src)}" alt=""
     onerror="this.outerHTML='<span class=&quot;appicon letter&quot; aria-hidden=&quot;true&quot;>${esc(name[0])}</span>'">`;
 }
+// Home's jump pad: one click into each app. Opened over HTTPS, an app with a public address uses it.
+function jumpPad(a) {
+  const list = ((a && a.apps) || []).filter(x => x.name !== "Dojo" && x.port);
+  if (!list.length) return "";
+  const url = x => location.protocol === "https:" && x.remote ? x.remote : lanUrl(x.port);
+  return `<div class="sec"><h2>Your apps</h2><a href="#server" data-goto="server">Addresses →</a></div>
+    <div class="jumppad">${list.map(x => `<a class="jump" href="${esc(url(x))}" target="_blank" rel="noopener" title="Open ${esc(x.name)}: ${esc(x.job || "")}">${appIcon(x.name, x.icon)}<span><b>${esc(x.name)}</b><small>${esc(x.job || "")}</small></span></a>`).join("")}</div>`;
+}
 function appsPanel(a) {
   if (!a || !a.apps) return "";
   const icon = id => `<svg aria-hidden="true"><use href="#i-${id}"/></svg>`;
@@ -496,6 +504,7 @@ async function pageHome() {
   const load = async () => {
     const [T, st] = await Promise.all([collectTodos(), api("/api/stack?window=7d").catch(() => null)]);
     const d = T.h, a = await api("/api/apps").catch(() => null);
+    if (S.page !== "home") return;      // left Home while the apps were answering
     if (!d || !d.checks) { el.innerHTML = `<div class="empty"><h3>Can't run the health checks</h3><p>Dojo couldn't check your apps just now. It tries again in 30 seconds.</p></div>`; return; }
     stamp();
     const home = T.home || {}, now = home.now || [], wk = home.week || {};
@@ -528,7 +537,7 @@ async function pageHome() {
         <button class="s ${x.s}" data-step="${i}" role="listitem" title="${esc(x.who)}"><i aria-hidden="true"></i>${x.what}</button>`).join("")}
         <span class="cl-t">${bad ? `${plural(bad, "check")} of ${d.checks.length} need${bad === 1 ? "s" : ""} a look` : `All ${d.checks.length} checks pass`} · <button class="linkbtn" data-step="all">See them</button></span></div>
         <div id="stepchecks" hidden></div>`;
-    el.innerHTML = `${status}${todoList(todo)}
+    el.innerHTML = `${status}${todoList(todo)}${jumpPad(a)}
       ${now.length ? `<div class="sec"><h2>Playing now</h2><a href="#watching" data-goto="watching">Watching →</a></div>${playingCards(now)}` : ""}
       <div class="sec"><h2>This week</h2></div>${recap}${chain}`;
     bindActions(el, load);
@@ -611,6 +620,7 @@ async function pageLibrary() {
   el.innerHTML = head() + `<div class="sk-stack">${sk(80)}${sk(24, "24%")}${sk(220)}</div>`; bindHead();
   const load = async () => {
     const [T, d] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`).catch(() => null)]);
+    if (S.page !== "library") return;
     const html = libraryPage(d, T, win);
     stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el); bindActions(el, load); bindCharts(el);
     el.querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { S.lf = b.dataset.lf; load(); });
@@ -1891,6 +1901,7 @@ async function pageServer() {
   const [b, v, hr, sys, apps, T] = await Promise.all([api("/api/backups").catch(() => ({})), api(`/api/versions${S.recheck ? "?fresh=1" : ""}`).catch(() => ({})),
     api("/api/host").catch(() => ({})), api(`/api/system?window=${S.swin}`).catch(() => null), api("/api/apps").catch(() => null), collectTodos()]);
   S.recheck = false;
+  if (S.page !== "server") return;
   const h = hr && hr.host;
   stamp();
   const size = n => n > 2 ** 20 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
