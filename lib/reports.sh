@@ -16,8 +16,8 @@
 #
 # The answer goes to .state/reports/out/<id>.json, which the page shows. A damaged file or a missing
 # language comes with a Replace button: the release is blocklisted in Sonarr/Radarr and another one
-# is searched for (cut_replace), at most REPORT_REPLACE_PER_USER (3) per person a day and
-# CUTCHECK_MAX_DAY (10) from reports a day in all. Dojo lists every report (Stats → Files).
+# is searched for (cut_replace). Reports have no limits (Chris, 2026-12-12): someone who reports
+# a problem has watched it. Dojo lists every report (Stats → Files).
 #
 # .state/reports/queue/<id>   {"action":"check","id":…,"user":…,"item":…,"kind":"stops|language|wrong","note":…}
 #                             {"action":"replace","id":…,"user":…}   (written by the page; read once, then removed)
@@ -26,22 +26,16 @@
 #                             "Copy details"; not in the page's container (30 days)
 
 REPORTS_DIR="$ROOT/.state/reports"
-REPORT_REPLACE_PER_USER=3     # replacements one person can ask for in 24 hours
-REPORT_CHECKS_PER_USER=12     # reports one person can hand in in 24 hours (each costs a few reads)
 REPORT_KEEP_DAYS=30
-REPORT_FULL_READS_PER_DAY=20  # whole-file reads for "stops" reports a day, in all (each pulls the whole file from usenet)
 REPORT_FULL_READ_SECONDS=1800
 
 # report_full_read EMBYPATH — the whole file once through Emby's own ffmpeg (copying, not converting:
 # as fast as AIOStreams serves it), which complains where the video's structure breaks. Prints
 # "ok", "broken N" (error lines; "File ended prematurely" counts as many) or nothing when it couldn't
-# run. Logged to .state/reports/fullreads (epoch) for the daily limit.
+# run (or took longer than REPORT_FULL_READ_SECONDS).
 report_full_read() {
-  local out rc=0 n f="$REPORTS_DIR/fullreads" now
+  local out rc=0 n
   command -v docker >/dev/null || return 1
-  now=$(date +%s); touch "$f"
-  (( $(awk -v d=$(( now - 86400 )) '$1 >= d' "$f" | wc -l) < REPORT_FULL_READS_PER_DAY )) || return 1
-  printf '%s\n' "$now" >>"$f"
   # Emby's ffmpeg runs only through its own loader and libraries (the launcher next to it expects
   # another install folder; the binary alone says "no such file")
   out=$(timeout "$REPORT_FULL_READ_SECONDS" docker exec emby /app/emby/lib/ld-linux-x86-64.so.2 --library-path /app/emby/lib \
@@ -74,22 +68,6 @@ report_emby() { # report_emby PATH — GET from Emby with ninjarr's key
 report_write() {
   local f="$REPORTS_DIR/out/$1.json"
   printf '%s\n' "$2" >"$f.tmp" && mv -f "$f.tmp" "$f"
-}
-
-# report_count USER FIELD SECONDS — this person's reports (FIELD=at) or replacements (FIELD=replaced_at) lately
-report_count() {
-  local since=$(( $(date +%s) - $3 ))
-  find "$REPORTS_DIR/out" -maxdepth 1 -name '*.json' -mmin -2880 -print0 2>/dev/null \
-    | xargs -0 -r cat 2>/dev/null \
-    | jq -s --arg u "$1" --arg k "$2" --argjson s "$since" '[.[] | select(.user == $u and ((.[$k] // 0) >= $s))] | length' 2>/dev/null || echo 0
-}
-
-# report_replaced_today — replacements reports asked for in 24 hours, everyone together
-report_replaced_today() {
-  local since=$(( $(date +%s) - 86400 ))
-  find "$REPORTS_DIR/out" -maxdepth 1 -name '*.json' -mmin -2880 -print0 2>/dev/null \
-    | xargs -0 -r cat 2>/dev/null \
-    | jq -s --argjson s "$since" '[.[] | select((.replaced_at // 0) >= $s and .status == "replaced")] | length' 2>/dev/null || echo 0
 }
 
 # report_window LINK OFFSET — reads 1 MB at a time from 4 MB before OFFSET to 4 MB after it.
@@ -173,9 +151,6 @@ report_check() {
   name=$(jq -r '.Name // empty' <<<"$user"); [[ -n "$name" ]] || return 1
   local base; base=$(jq -n --arg id "$id" --arg u "$uid" --arg n "$name" --arg i "$item" --arg k "$kind" --arg note "$note" --argjson at "$now" \
     '{id: $id, user: $u, name: $n, item: $i, kind: $k, note: $note, at: $at, status: "checking", findings: []}')
-  if (( $(report_count "$uid" at 86400) >= REPORT_CHECKS_PER_USER )); then
-    report_write "$id" "$(jq '.status = "limit" | .verdict = "unknown" | .title = "–"' <<<"$base")"; return 0
-  fi
   item_json=$(report_emby "/Users/$uid/Items/$item?Fields=Path,MediaSources,MediaStreams,ProductionYear") \
     || { report_write "$id" "$(jq '.status = "done" | .verdict = "unknown" | .title = "–" | .findings = [{code: "no_item"}]' <<<"$base")"; return 0; }
   title=$(jq -r 'if .Type == "Episode" then "\(.SeriesName) S\(.ParentIndexNumber // 0 | tostring | if length < 2 then "0" + . else . end)E\(.IndexNumber // 0 | tostring | if length < 2 then "0" + . else . end) · \(.Name)"
@@ -298,7 +273,7 @@ report_check() {
 }
 
 # report_replace ID [ADMIN] — blocklists the release behind a report and searches for another.
-# From the page only for a damaged file or a missing language, within the limits; from Dojo
+# From the page only for a damaged file or a missing language; from Dojo
 # (ADMIN=1, jobs report-replace) for any report.
 report_replace() {
   local id=$1 admin=${2:-0} f r uid link now out state title app
@@ -308,9 +283,6 @@ report_replace() {
   if [[ "$(jq -r .status <<<"$r")" =~ ^(replaced|manual|dismissed)$ ]]; then return 0; fi
   if (( ! admin )); then
     [[ "$(jq -r '.replaceable // false' <<<"$r")" == true && "$(jq -r .status <<<"$r")" == "done" ]] || return 1
-    if (( $(report_count "$uid" replaced_at 86400) >= REPORT_REPLACE_PER_USER || $(report_replaced_today) >= CUTCHECK_MAX_DAY )); then
-      report_write "$id" "$(jq '.status = "limit_replace"' <<<"$r")"; return 0
-    fi
   fi
   # the library link this report is about: the one Emby named, if it still points where it did
   link=$(report_link "$r") || { report_write "$id" "$(jq --argjson t "$now" '.status = "gone" | .replaced_at = $t' <<<"$r")"; return 0; }

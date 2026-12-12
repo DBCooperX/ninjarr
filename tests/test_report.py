@@ -109,15 +109,16 @@ def test_only_the_author_sees_a_report_and_only_a_confirmed_one_can_be_replaced(
     assert json.loads((tmp / "queue" / f"{'2' * 16}-replace").read_text()) == {"action": "replace", "id": "2" * 16, "user": USER}
 
 
-def test_three_replacements_a_day_each(page):
+def test_no_limits_on_reports_or_replacements(page):
     report, c, tmp = page
     sign_in(c)
     now = int(time.time())
-    for i in range(3):
+    for i in range(20):
         (tmp / "out" / f"{i:016x}.json").write_text(json.dumps({"id": f"{i:016x}", "user": USER, "at": now, "status": "replaced", "replaced_at": now}))
-    (tmp / "out" / f"{9:016x}.json").write_text(json.dumps({"id": f"{9:016x}", "user": USER, "at": now, "status": "done", "replaceable": True}))
-    r = c.post(f"/api/report/{9:016x}/replace", json={}, headers=H)
-    assert r.status_code == 429 and "3" in r.json["message"]
+    (tmp / "out" / f"{99:016x}.json").write_text(json.dumps({"id": f"{99:016x}", "user": USER, "at": now, "status": "done", "replaceable": True}))
+    assert c.post(f"/api/report/{99:016x}/replace", json={}, headers=H).status_code == 200
+    for i in range(15):
+        assert c.post("/api/report", json={"item": "123", "kind": "stops"}, headers=H).status_code == 200
 
 
 def test_dojo_reads_reports_and_drops_what_it_does_not_know(tmp_path, monkeypatch):

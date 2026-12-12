@@ -26,8 +26,6 @@ HERE = Path(__file__).parent
 T = 8
 
 LANGUAGE = os.environ.get("PREFERRED_LANGUAGE", "German")
-CHECKS_PER_DAY = 12       # the host has the same limits (lib/reports.sh); these just answer sooner
-REPLACES_PER_DAY = 3
 LOCK_AFTER, LOCK_MIN = 5, 15
 ID = re.compile(r"[0-9a-f]{1,32}")
 REPORT_ID = re.compile(r"[0-9a-f]{16}")
@@ -284,8 +282,6 @@ def api_report():
         return jsonify(ok=False, message="This server has no preferred language, so that can't be checked."), 400
     uid, day = session["uid"], time.time() - 86400
     mine = own_reports()
-    if sum(1 for r in mine if (r.get("at") or 0) >= day) + queued(uid) >= CHECKS_PER_DAY:
-        return jsonify(ok=False, message="You've sent a lot of reports today. Try again tomorrow."), 429
     open_one = next((r for r in mine if r.get("item") == item and r.get("kind") == kind
                      and r.get("status") in ("checking", "waiting") and (r.get("at") or 0) >= day), None)
     if open_one:
@@ -328,9 +324,6 @@ def api_report_replace(rid):
         return jsonify(ok=False), 404
     if not r.get("replaceable") or r.get("status") != "done":
         return jsonify(ok=False, message="This one can't be replaced from here."), 409
-    day = time.time() - 86400
-    if sum(1 for x in own_reports() if (x.get("replaced_at") or 0) >= day and x.get("status") == "replaced") >= REPLACES_PER_DAY:
-        return jsonify(ok=False, message=f"You've used today's {REPLACES_PER_DAY} replacements. Try again tomorrow."), 429
     hand_in({"action": "replace", "id": rid, "user": session["uid"]})
     return jsonify(ok=True)
 
