@@ -427,6 +427,94 @@ cut_holes() {
   printf '%s' "$keep" >"$f.tmp"; mv -f "$f.tmp" "$f"
 }
 
+# Damage that isn't zeros: a release whose pieces don't fit together (The Rings of Power S03E01: every
+# 200 MB a join about 300 KB off). AIOStreams logs "serves damage as it is from N: tracker lost the
+# structure" and serves the bytes as they are, so no read finds zeros, but the player stalls there and
+# Emby starts again at the same spot every 15 seconds, and each try logs the same line. The same N
+# for the same file 3 times or more within 10 minutes while someone plays it is damage for sure, and
+# the release is replaced right away (the same daily limit), if Emby also started that file 3 times or
+# more in those minutes (its ffmpeg logs): a single break line is often harmless (the bytes play), and
+# a viewer seeking around doesn't hit the same spot each time. The very end of a file is left out:
+# players read it to find their way, and a break there doesn't stop playback.
+CUTCHECK_BREAK_REPEATS=3
+CUTCHECK_BREAK_WINDOW=600
+
+# cut_log_breaks SINCE [UNTIL] — "EPOCH<TAB>SIZE<TAB>OFFSET" for each "lost the structure" line
+cut_log_breaks() {
+  command -v docker >/dev/null || return 0
+  docker logs aiostreams --since "$1" ${2:+--until "$2"} 2>&1 | grep -F 'tracker lost the structure' \
+    | jq -Rr 'fromjson? | select(.msg? // "" | test("serves damage as it is from [0-9]+: tracker lost the structure"))
+        | [(.time | sub("\\.[0-9]+Z$"; "Z") | fromdate),
+           (.msg | capture("Some\\((?<s>[0-9]+)\\)").s),
+           (.msg | capture("as it is from (?<n>[0-9]+)").n)] | @tsv' 2>/dev/null
+}
+
+# cut_repeated_breaks — stdin: cut_log_breaks lines; stdout: "SIZE OFFSET" that broke often enough
+cut_repeated_breaks() {
+  sort -t$'\t' -k2,2 -k3,3n -k1,1n | awk -F'\t' -v need="$CUTCHECK_BREAK_REPEATS" -v win="$CUTCHECK_BREAK_WINDOW" '
+    $3 + 1048576 >= $2 { next }                         # the last MB: players look there
+    { k = $2 " " $3
+      if (k != last) { n = 0; last = k }
+      t[++n] = $1                                       # sorted: the times of this break, oldest first
+      if (n >= need && t[n] - t[n - need + 1] <= win && !(k in done)) { print k; done[k] = 1 } }'
+}
+
+# cut_links_of_size SIZE — library links whose file has that size; failing that, whose MKV ends
+# there (AIOStreams can report a pack's file bigger than its video)
+cut_links_of_size() {
+  local link tgt found=""
+  while IFS= read -r link; do
+    tgt=$(cut_target "$link") || continue
+    [[ "$(stat -Lc %s "$tgt" 2>/dev/null)" == "$1" ]] && found+="$link"$'\n'
+  done < <(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null)
+  if [[ -z "$found" ]]; then
+    while IFS= read -r link; do
+      is_video "${link##*/}" || continue
+      tgt=$(cut_target "$link") || continue
+      [[ "$(cut_mkv_end "$tgt")" == "$1" ]] && found+="$link"$'\n'
+    done < <(find "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies" -type l 2>/dev/null)
+  fi
+  printf '%s' "$found"
+}
+
+# cut_emby_restarts LINK — how many of Emby's ffmpeg logs for this file changed in the last 15 minutes
+cut_emby_restarts() {
+  local dir="$NINJARR_DATA/appdata/emby/logs" path="/library/${1#"$NINJARR_DATA"/library/}"
+  find "$dir" -maxdepth 1 -name 'ffmpeg-*.txt' -mmin -15 -print0 2>/dev/null | xargs -0 -r grep -lsF -- "$path" 2>/dev/null | wc -l
+}
+
+# cut_breaks — the 5-minute pass: new lines from AIOStreams' log, kept 15 minutes, and a release
+# replaced once the same break repeated (.state/cutcheck.breaks: epoch<TAB>size<TAB>offset)
+cut_breaks() {
+  local f="$ROOT/.state/cutcheck.breaks" at="$ROOT/.state/cutcheck.breakat" now since size off link out state title app
+  now=$(date +%s); touch "$f"
+  since=$(cat "$at" 2>/dev/null || echo $(( now - 600 )))
+  [[ "$since" =~ ^[0-9]+$ ]] && (( since <= now && now - since < 86400 )) || since=$(( now - 600 ))
+  { awk -F'\t' -v old=$(( now - 900 )) '$1 >= old' "$f"; cut_log_breaks "$since" "$now"; } | sort -u >"$f.tmp"
+  [[ -n "${CUT_DRYRUN:-}" ]] || { mv -f "$f.tmp" "$f"; printf '%s' "$now" >"$at"; }
+  local acted
+  while read -r size off; do
+    [[ -n "$off" ]] || continue
+    acted=0
+    while IFS= read -r link; do
+      [[ -n "$link" ]] || continue
+      (( $(cut_emby_restarts "$link") >= CUTCHECK_BREAK_REPEATS )) || { cut_say "${link##*/}: broke at $off, but Emby didn't keep restarting it" info; continue; }
+      if [[ -n "${CUT_DRYRUN:-}" ]]; then cut_say "${link##*/}: broke $CUTCHECK_BREAK_REPEATS times at $off while playing — would be replaced" warn; continue; fi
+      (( $(cut_replaced_today playback) < CUTCHECK_MAX_DAY )) || { cut_say "daily limit reached; ${link##*/} waits" warn; continue; }
+      out=$(cut_replace "$link") || continue
+      acted=1
+      IFS=$'\t' read -r state title app <<<"$out"
+      case $state in
+        replaced|manual) cut_log "$app" "$state" "$title" "${link##*/}" playback ;;
+      esac
+      cut_say "${link##*/}: broke again and again at $off while playing — replaced" warn
+    done < <(cut_links_of_size "$size")
+    # done with this break: its lines go, so it isn't counted again (kept while it may still repeat)
+    (( acted )) && [[ -z "${CUT_DRYRUN:-}" ]] && { awk -F'\t' -v s="$size" -v o="$off" '!($2 == s && $3 == o)' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"; }
+  done < <(cut_repeated_breaks <"${CUT_DRYRUN:+$f.tmp}${CUT_DRYRUN:-$f}")
+  rm -f "$f.tmp"
+}
+
 # cutcheck — the 5-minute pass from host-status
 cutcheck() {
   [[ -n "${NINJARR_DATA:-}" && -d "$NINJARR_DATA/library" ]] || return 0
@@ -436,6 +524,7 @@ cutcheck() {
   cut_review_prune || true
   cut_suspects || true
   cut_holes || true
+  cut_breaks || true
   cut_scan || true
 }
 

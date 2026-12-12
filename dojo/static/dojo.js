@@ -991,8 +991,11 @@ async function fileStats() {
     const f = c => r.findings.find(x => x.code === c);
     const len = f("length_off") || f("length_ok");
     if (len) { const [a, b] = len.detail.split("/"); return `File runs ${a} min, should be about ${b}`; }
-    const z = f("log_zeros") || f("zeros_at_stop") || f("ends_at_stop");
-    if (z) return z.code === "log_zeros" ? `Zeros served while playing${+z.detail ? ` at minute ${z.detail}` : ""}` : `Broken at minute ${z.detail}, where they stopped`;
+    if (f("full_read_broken") && !f("log_zeros") && !f("log_breaks")) return "Breaks found reading the whole file";
+    const z = f("log_zeros") || f("log_breaks") || f("zeros_at_stop") || f("ends_at_stop");
+    if (z) return z.code === "log_zeros" ? `Zeros served while playing${+z.detail ? ` at minute ${z.detail}` : ""}`
+      : z.code === "log_breaks" ? `Kept breaking at the same spot while playing${+z.detail ? ` (minute ${z.detail})` : ""}`
+      : `Broken at minute ${z.detail}, where they stopped`;
     if (f("quick_read_stops")) return "The quick read stops early";
     if (f("audio_missing")) return `No ${(f("wanted") || {}).detail || ""} audio${f("audio_missing").detail ? `: ${f("audio_missing").detail}` : ""}`;
     if (f("audio_not_default")) return "The language is there, just not first";
@@ -1029,7 +1032,7 @@ async function fileStats() {
       ${a.parked ? `<span>${plural(a.parked, "replaced release")} no longer checked (AIOStreams keeps ${a.parked === 1 ? "it" : "them"}, marked damaged, so ${a.parked === 1 ? "it isn't" : "they aren't"} offered again)</span>` : ""}
     </div>` : `<p class="lead-s">No numbers yet; they show up within 5 minutes.</p>`}
     <h3 class="sub">While playing, by ninjarr</h3>
-    <p class="lead-s">Some releases have every part on usenet, yet one part holds a few KB of zeros. The checks above can miss that; it shows when someone plays it. ninjarr reads AIOStreams' log every 5 minutes, finds the file it was serving, and replaces it if the zeros are still there 10 minutes later (at most ${m ? plural(m.max_day, "release") : "10 releases"} a day; a season pack counts as one).</p>
+    <p class="lead-s">Some releases have every part on usenet, yet one part holds a few KB of zeros. The checks above can miss that; it shows when someone plays it. Others have pieces that don't fit together, so the video keeps breaking at the same spot. ninjarr reads AIOStreams' log every 5 minutes and finds the file it was serving. It replaces it if the zeros are still there 10 minutes later, or if the same spot broke 3 times within 10 minutes (at most ${m ? plural(m.max_day, "release") : "10 releases"} a day; a season pack counts as one).</p>
     <h3 class="sub">Quick read, by ninjarr</h3>
     <p class="lead-s">Reads a little at the start, middle and end of every file, the way Emby does. Finds files that stop early or come back empty. A file that does it twice, 10 minutes apart, is listed under "What needs you" for you to replace or keep: a quick read can be wrong, so it changes nothing on its own.</p>
     ${m ? `<div class="wfacts">

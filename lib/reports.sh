@@ -7,9 +7,10 @@
 # notices and runs `bootstrap.sh run-reports`, and the host looks into it with the same checks
 # ninjarr uses on its own (lib/cutcheck.sh):
 #
-#   stops or hangs   AIOStreams' log for zeros it served in that file, a read around the spot where
-#                    they stopped (Emby keeps the position), the quick read (start, middle, end), and
-#                    Emby's own log of that play (converted? "file ended prematurely"?)
+#   stops or hangs   AIOStreams' log for zeros it served in that file (or the same break again and
+#                    again), a read around the spot where they stopped (Emby keeps the position), the
+#                    quick read (start, middle, end); if all of that looks fine, the whole file once
+#                    through Emby's ffmpeg (a few minutes); and Emby's own log of that play
 #   wrong language   the file's audio tracks against ninjarr's preferred language
 #   wrong title      the file's length against Sonarr/Radarr's; always waits for you in Dojo
 #
@@ -28,6 +29,29 @@ REPORTS_DIR="$ROOT/.state/reports"
 REPORT_REPLACE_PER_USER=3     # replacements one person can ask for in 24 hours
 REPORT_CHECKS_PER_USER=12     # reports one person can hand in in 24 hours (each costs a few reads)
 REPORT_KEEP_DAYS=30
+REPORT_FULL_READS_PER_DAY=20  # whole-file reads for "stops" reports a day, in all (each pulls the whole file from usenet)
+REPORT_FULL_READ_SECONDS=1800
+
+# report_full_read EMBYPATH — the whole file once through Emby's own ffmpeg (copying, not converting:
+# as fast as AIOStreams serves it), which complains where the video's structure breaks. Prints
+# "ok", "broken N" (error lines; "File ended prematurely" counts as many) or nothing when it couldn't
+# run. Logged to .state/reports/fullreads (epoch) for the daily limit.
+report_full_read() {
+  local out rc=0 n f="$REPORTS_DIR/fullreads" now
+  command -v docker >/dev/null || return 1
+  now=$(date +%s); touch "$f"
+  (( $(awk -v d=$(( now - 86400 )) '$1 >= d' "$f" | wc -l) < REPORT_FULL_READS_PER_DAY )) || return 1
+  printf '%s\n' "$now" >>"$f"
+  # Emby's ffmpeg runs only through its own loader and libraries (the launcher next to it expects
+  # another install folder; the binary alone says "no such file")
+  out=$(timeout "$REPORT_FULL_READ_SECONDS" docker exec emby /app/emby/lib/ld-linux-x86-64.so.2 --library-path /app/emby/lib \
+        /app/emby/bin/ffmpeg -nostdin -hide_banner -v error \
+        -i "$1" -map 0 -c copy -f null - 2>&1 | head -n 500) || rc=$?
+  (( rc == 124 )) && return 1                                  # took too long: no verdict
+  n=$(grep -cvE '^[[:space:]]*$|Last message repeated' <<<"$out")
+  grep -qi 'ended prematurely' <<<"$out" && n=$(( n + 10 ))
+  if (( n >= 3 )); then printf 'broken %s' "$n"; else printf 'ok'; fi
+}
 
 # ISO 639 codes Emby gives an audio track, by the language names ninjarr's settings use
 report_lang_codes() {
@@ -187,6 +211,15 @@ report_check() {
           off=${lz%% *}
           add log_zeros "$(( runtime > 0 && size > 0 ? off * runtime / size / 60 : 0 ))"; verdict=damaged
         fi
+        # … or the same break again and again, where the bytes aren't zeros (lib/cutcheck.sh cut_breaks)
+        if [[ $verdict != damaged ]]; then
+          local e br; e=$(cut_mkv_end "$tgt")
+          br=$(cut_log_breaks "$since" | awk -F'\t' -v s="$size" -v e="${e:-x}" '$2 == s || $2 == e' | cut_repeated_breaks | head -n 1)
+          if [[ -n "$br" ]]; then
+            off=${br##* }
+            add log_breaks "$(( runtime > 0 && size > 0 ? off * runtime / size / 60 : 0 ))"; verdict=damaged
+          fi
+        fi
         # 2 · around the spot where they stopped
         if (( pos > 0 && runtime > 0 && size > 0 )); then
           off=$(( size * pos / runtime ))
@@ -209,7 +242,20 @@ report_check() {
             2) add cant_read; [[ $verdict == damaged ]] || verdict=unknown ;;
           esac
         fi
-        # 4 · Emby's log of the play: how it played, and whether ffmpeg ran out of video
+        # 4 · nothing found so far: the whole file once (the page says it takes a few minutes)
+        if [[ $verdict == fine ]]; then
+          report_write "$id" "$(jq --argjson f "$findings" '.findings = ($f + [{code: "full_read_running", detail: ""}])' <<<"$base")"
+          local fr fstart; fstart=$(date +%s)
+          if fr=$(report_full_read "$path") && [[ -n "$fr" ]]; then
+            if [[ $fr == broken* ]]; then add full_read_broken "${fr#broken }"; verdict=damaged
+            else
+              # reading it all also makes AIOStreams log any zeros it served
+              lz=$(report_log_zeros "$tgt" "$fstart")
+              if [[ -n "$lz" ]]; then add full_read_broken zeros; verdict=damaged; else add full_read_ok; fi
+            fi
+          fi
+        fi
+        # 5 · Emby's log of the play: how it played, and whether ffmpeg ran out of video
         el=$(report_emby_log "$path")
         [[ " $el " == *" converted "* ]] && add converted
         [[ " $el " == *" repackaged "* && " $el " != *" converted "* ]] && add repackaged

@@ -219,6 +219,10 @@ function says(f, lang) {
   const d = f.detail, min = d && d !== "0" ? ` around minute ${d}` : "";
   return {
     log_zeros: `While it played, the server hit a damaged part of this copy${min}.`,
+    full_read_running: "Now reading the whole file once, from start to end. This takes a few minutes: you can close this page and look again later.",
+    full_read_ok: "The whole file was read from start to end, and the video holds together.",
+    full_read_broken: "Reading the whole file found places where the video breaks: this copy is damaged.",
+    log_breaks: `While it played, the video kept breaking at the same spot${min}: this copy is damaged there.`,
     zeros_at_stop: `Part of the video is missing${min}, where you stopped.`,
     ends_at_stop: `The video breaks off${min}, where you stopped.`,
     fine_at_stop: `The video is complete${min}, where you stopped.`,

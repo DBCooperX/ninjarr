@@ -118,10 +118,21 @@ debug_collect() {
     dbg_head "Sonarr";  dbg_arr Sonarr 8989 "${SONARR_API_KEY:-}" "$pat"
     dbg_head "Radarr";  dbg_arr Radarr 7878 "${RADARR_API_KEY:-}" "$pat"
 
+    # AIOStreams names a release by its id and a file by its size, not by the title: look for those too
+    local ids="" t
+    for dir in "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies"; do
+      [[ -d "$dir" ]] || continue
+      while IFS= read -r -d '' f; do
+        t=$(readlink "$f" 2>/dev/null) || continue
+        [[ "$t" =~ /by-id/([0-9a-f]{8,}) ]] && ids+="|${BASH_REMATCH[1]}"
+        [[ "$t" == /mnt/aiostreams/* ]] && n=$(timeout 10 stat -Lc %s "$NINJARR_DATA/stream/${t#/mnt/}" 2>/dev/null) && ids+="|Some\\($n\\)|\"size\":$n"
+      done < <(find "$dir" -regextype posix-extended -iregex ".*$pat.*" -type l -print0 2>/dev/null | head -z -n 10)
+    done
     for c in aiostreams sonarr radarr prowlarr bazarr; do
       dbg_head "docker logs $c (last ${hours}h)"
       if docker inspect "$c" >/dev/null 2>&1; then
-        docker logs --since "$since" "$c" 2>&1 | grep -iE -- "$pat" | dbg_show
+        if [[ $c == aiostreams ]]; then docker logs --since "$since" "$c" 2>&1 | grep -iE -- "$pat$ids" | dbg_show
+        else docker logs --since "$since" "$c" 2>&1 | grep -iE -- "$pat" | dbg_show; fi
       else printf '(not running here)\n'; fi
     done
 
