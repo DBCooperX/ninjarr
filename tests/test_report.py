@@ -90,23 +90,39 @@ def test_a_report_goes_to_the_host_queue_checked(page):
     assert c.get(f"/api/report/{rid}").json["report"]["status"] == "queued"
 
 
-def test_only_the_author_sees_a_report_and_only_a_confirmed_one_can_be_replaced(page):
+def test_only_the_author_sees_a_report_and_may_replace_it_anyway(page):
     report, c, tmp = page
     sign_in(c)
     other = {"id": "1" * 16, "user": "b" * 32, "item": "123", "kind": "stops", "at": int(time.time()), "status": "done",
              "verdict": "damaged", "replaceable": True}
-    mine = dict(other, id="2" * 16, user=USER, verdict="fine", replaceable=False, link="/mnt/x")
+    mine = dict(other, id="2" * 16, user=USER, verdict="fine", replaceable=False, link="/mnt/x", type="Movie")
     for r in (other, mine):
         (tmp / "out" / f"{r['id']}.json").write_text(json.dumps(r))
     assert c.get(f"/api/report/{'1' * 16}").status_code == 404
     assert c.post(f"/api/report/{'1' * 16}/replace", json={}, headers=H).status_code == 404
     got = c.get(f"/api/report/{'2' * 16}").json["report"]
     assert got["verdict"] == "fine" and "link" not in got and "user" not in got
-    assert c.post(f"/api/report/{'2' * 16}/replace", json={}, headers=H).status_code == 409
-    mine.update(verdict="damaged", replaceable=True)
-    (tmp / "out" / f"{mine['id']}.json").write_text(json.dumps(mine))
+    # a movie has no season to replace
+    assert c.post(f"/api/report/{'2' * 16}/replace", json={"scope": "season"}, headers=H).status_code == 400
+    # the check found nothing: replace anyway
     assert c.post(f"/api/report/{'2' * 16}/replace", json={}, headers=H).status_code == 200
-    assert json.loads((tmp / "queue" / f"{'2' * 16}-replace").read_text()) == {"action": "replace", "id": "2" * 16, "user": USER}
+    assert json.loads((tmp / "queue" / f"{'2' * 16}-replace").read_text()) == {"action": "replace", "id": "2" * 16, "user": USER, "scope": "episode"}
+    assert c.get(f"/api/report/{'2' * 16}").json["report"]["status"] == "replacing"
+
+
+def test_an_episode_can_be_replaced_with_its_season_or_series(page):
+    report, c, tmp = page
+    sign_in(c)
+    r = {"id": "5" * 16, "user": USER, "item": "123", "kind": "wrong", "at": int(time.time()), "status": "waiting",
+         "verdict": "ask_admin", "type": "Episode", "season": 3}
+    (tmp / "out" / f"{r['id']}.json").write_text(json.dumps(r))
+    assert c.get(f"/api/report/{r['id']}").json["report"]["season"] == 3
+    assert c.post(f"/api/report/{r['id']}/replace", json={"scope": "everything"}, headers=H).status_code == 400
+    assert c.post(f"/api/report/{r['id']}/replace", json={"scope": "season"}, headers=H).status_code == 200
+    assert json.loads((tmp / "queue" / f"{r['id']}-replace").read_text())["scope"] == "season"
+    r.update(status="replaced")
+    (tmp / "out" / f"{r['id']}.json").write_text(json.dumps(r))
+    assert c.post(f"/api/report/{r['id']}/replace", json={"scope": "series"}, headers=H).status_code == 409
 
 
 def test_no_limits_on_reports_or_replacements(page):

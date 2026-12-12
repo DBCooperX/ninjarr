@@ -1004,7 +1004,8 @@ async function fileStats() {
     if (f("cant_read")) return "Couldn't be read just then";
     return "";
   };
-  const answer = r => ({ waiting: `<span class="meh">Waits for you</span>`, replaced: r.by_admin ? "Replaced by you" : "Replaced",
+  const answer = r => ({ waiting: `<span class="meh">Waits for you</span>`, replaced: (r.by_admin ? "Replaced by you" : "Replaced") + (r.scope === "season" ? ` · all of season ${r.season ?? ""} (${plural(r.replaced_n || 0, "episode")})` : r.scope === "series" ? ` · whole series (${plural(r.replaced_n || 0, "episode")})` : "")
+      + (r.status === "replaced" && !r.by_admin && !["damaged", "language_missing"].includes(r.verdict) ? `<div class="small muted">Replaced anyway: the check had found nothing</div>` : ""),
     manual: `<span class="meh">Pick another in Sonarr or Radarr</span>`, dismissed: "Kept by you", gone: "Already replaced", failed: `<span class="meh">Replace failed</span>`,
     limit: "Too many reports that day", limit_replace: "Daily replacements used up", checking: "Being checked" }[r.status]
     || ({ damaged: "Damaged, kept", fine: "File is fine", language_missing: "No language, kept",
@@ -1521,7 +1522,7 @@ function settingsForm(s) {
       more: "Caddy, which already brings Emby and Seerr to your domain, passes the visits on to the app, with HTTPS. Point each name at your home like emby. and the others; the certificate comes by itself. Needs a domain under Away from home.",
       body: `<div id="sites">${(s.sites || []).map(x => siteEntry(x, false)).join("")}</div><div class="adder"><button type="button" class="btn" id="addsite">Add a web app</button></div>` },
     reports: { title: "Report a problem", lead: "A page where the people who watch can report a movie or episode that won't play, is in the wrong language, or is the wrong one.",
-      more: "They sign in with their Emby login. ninjarr checks the file, and they can have a damaged copy or one without your language replaced themselves, with no limit. A wrong movie or episode waits for you under Stats → Files. Every report and replacement shows there.",
+      more: "They sign in with their Emby login. ninjarr checks the file, and they can have a copy replaced themselves, with no limit: an episode, its whole season or the whole series, and also when the check found nothing (“Replace anyway”). A wrong movie or episode can wait for you under Stats → Files. Every report and replacement shows there.",
       body: `<label class="check"><input type="checkbox" name="reports" ${s.reports ? "checked" : ""}><span>Turn on the Report a problem page</span></label>
       <p class="small muted" style="margin:-6px 0 14px">On your home network at port 1338${s.domain ? `, and from anywhere at <b>help.${esc(s.domain)}</b> (point that name at your home like emby.)` : `; with a domain under Away from home, also from anywhere at help.<i>domain</i>`}. Share that address with the people who watch.</p>` },
     updates: { title: "Security updates", lead: "The server's operating system (Debian) installs security fixes by itself every night.",

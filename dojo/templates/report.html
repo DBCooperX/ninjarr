@@ -60,6 +60,11 @@ textarea { resize: vertical; min-height: 64px; }
 .kind b { display: block; color: var(--text); }
 .kind span { color: var(--muted); font-size: .88rem; }
 .kind[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.scope { margin-top: 18px; }
+.scope .f { margin-top: 0; }
+.scopes { display: flex; flex-wrap: wrap; gap: 8px; }
+.scopes button { background: var(--field); border: 1px solid var(--border-strong); border-radius: 999px; padding: 7px 14px; cursor: pointer; color: var(--text-2); }
+.scopes button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 .head { display: flex; gap: 14px; align-items: center; }
 .head .poster { width: 60px; height: 90px; }
 .head .t { font: 700 1.2rem/1.25 var(--display); color: var(--text); }
@@ -122,7 +127,7 @@ textarea { resize: vertical; min-height: 64px; }
 "use strict";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const S = { lang: "", item: null, kind: null, poll: null };
+const S = { lang: "", item: null, kind: null, poll: null, scope: "episode" };
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Report": "1" }, body: JSON.stringify(body) };
@@ -256,8 +261,11 @@ function renderResult(r) {
   let cls = "", h = "", p = "", act = "";
   const statusMsg = {
     replacing: ["wait", "<span class=\"spin\"></span>Replacing it…", "One moment."],
-    replaced: ["ok", "A new copy is on its way", "The damaged copy was removed and another one is being fetched. It usually shows up in Emby within the hour, under the same title."],
-    manual: ["wait", "The admin will replace it", "The server couldn't replace this one on its own, so the admin was told."],
+    replaced: ["ok", r.scope === "season" ? `A new copy of season ${r.season} is on its way` : r.scope === "series" ? "A new copy of the whole series is on its way" : "A new copy is on its way",
+      (r.scope === "season" || r.scope === "series"
+        ? `${r.replaced_n === 1 ? "1 episode was" : `${r.replaced_n} episodes were`} removed and ${r.replaced_n === 1 ? "is" : "are"} being fetched again from another release.${r.manual_n ? ` ${r.manual_n === 1 ? "1 more" : `${r.manual_n} more`} the admin has to pick by hand; they were told.` : ""}`
+        : "The old copy was removed and another one is being fetched.") + " New copies usually show up in Emby within the hour, under the same titles."],
+    manual: ["wait", "The admin will replace it", "The server couldn't replace this on its own, so the admin was told."],
     gone: ["ok", "Already replaced", "This file was replaced in the meantime. Try playing it again."],
     dismissed: ["", "The admin kept this copy", "They checked it and found it's the right one."],
     limit: ["", "That's a lot of reports today", "Try again tomorrow."],
@@ -267,7 +275,8 @@ function renderResult(r) {
   }[r.status];
   if (statusMsg) {
     [cls, h, p] = statusMsg;
-    if (r.status === "failed") act = `<button class="btn primary" data-replace="${esc(r.id)}">Try again</button>`;
+    if (r.status === "failed") act = replaceBox(r, "Try again", "primary");
+    else if (r.status === "waiting") act = replaceBox(r, "Replace it now", "", "Don't want to wait for the admin? You can have it replaced right away.");
   } else {
     ({
       damaged: () => { cls = "bad"; h = "This copy is damaged"; p = "It isn't your device or your connection. Replace it and the server fetches another copy."; },
@@ -276,15 +285,32 @@ function renderResult(r) {
       language_ok: () => { cls = "ok"; h = `The ${lang} audio is there`; p = "While it plays, open the player's audio menu (often a speech bubble or ⋯) and pick it."; },
       unknown: () => { cls = ""; h = "Couldn't check it right now"; p = "Try again in a few minutes."; },
     }[r.verdict] || (() => { h = "Checked"; }))();
-    if (r.replaceable) act = `<button class="btn primary" data-replace="${esc(r.id)}">Replace it</button>`;
-    if (r.verdict === "unknown") act = `<button class="btn" data-again="1">Check again</button>`;
+    if (r.replaceable) act = replaceBox(r, "Replace it", "primary");
+    else act = (r.verdict === "unknown" ? `<div class="actions"><button class="btn" data-again="1">Check again</button></div>` : "")
+      + replaceBox(r, "Replace anyway", "", "Sure it's broken? The check can't catch everything. Replace it anyway and the server fetches another copy.");
   }
   return head + `<div class="verdict ${cls}"><h3>${h}</h3><p>${p}</p>${list}</div>
-    ${act ? `<div class="actions">${act}</div>` : ""}<p class="err" id="rerr"></p>`;
+    ${act}<p class="err" id="rerr"></p>`;
 }
+
+// the Replace button, and for an episode: only it, its season, or the whole series
+function replaceBox(r, label, cls, lead) {
+  const ep = r.type === "Episode";
+  if (!ep) S.scope = "episode";
+  const opts = [["episode", "Only this episode"], ["season", r.season != null ? `All of season ${r.season}` : "The whole season"], ["series", "The whole series"]];
+  const pick = ep ? `<div class="scope"><label class="f">What should be replaced?</label><div class="scopes">${opts.map(([k, t]) =>
+    `<button data-scope="${k}" aria-pressed="${S.scope === k}">${t}</button>`).join("")}</div>
+    <p class="small" id="scopehint">${scopeHint(S.scope)}</p></div>` : "";
+  return `${lead ? `<p class="small" style="margin:16px 0 0">${esc(lead)}</p>` : ""}${pick}
+    <div class="actions"><button class="btn ${cls}" data-replace="${esc(r.id)}">${esc(label)}</button></div>`;
+}
+const scopeHint = k => ({ episode: "Only the episode you reported gets a new copy.",
+  season: "Pick this when other episodes of the season have the same problem: every episode of the season gets a new copy, usually from one new season pack.",
+  series: "Every episode of every season gets a new copy. Until they arrive, the series can't be played." }[k]);
 
 async function follow(id, tries = 0) {
   show("result");
+  if (!tries) S.scope = "episode";
   let r;
   try { r = (await api(`/api/report/${id}`)).report; }
   catch (e) { $("#res").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
@@ -310,9 +336,15 @@ document.addEventListener("click", async e => {
     return;
   }
   if (t.dataset.report) { follow(t.dataset.report); return; }
+  if (t.dataset.scope) {
+    S.scope = t.dataset.scope;
+    for (const b of document.querySelectorAll("[data-scope]")) b.setAttribute("aria-pressed", String(b === t));
+    $("#scopehint").textContent = scopeHint(S.scope);
+    return;
+  }
   if (t.dataset.replace) {
     t.disabled = true;
-    try { await api(`/api/report/${t.dataset.replace}/replace`, {}); follow(t.dataset.replace); }
+    try { await api(`/api/report/${t.dataset.replace}/replace`, { scope: S.scope }); S.scope = "episode"; follow(t.dataset.replace); }
     catch (err) { $("#rerr").textContent = err.message; t.disabled = false; }
     return;
   }

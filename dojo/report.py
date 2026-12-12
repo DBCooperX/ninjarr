@@ -4,8 +4,8 @@ Runs in its own container ("reports") from Dojo's image, at port 1338 and https:
 It knows nothing about ninjarr's settings and holds no API keys. People sign in with their Emby
 login; the page lists what they watched last (Emby, with their own token) and hands a report to
 the host by dropping it into /reports/queue. The host checks it (lib/reports.sh) and writes the
-answer to /reports/out/<id>.json, mounted read-only here. A replacement is asked for the same way,
-and the host decides whether it's allowed.
+answer to /reports/out/<id>.json, mounted read-only here. A replacement is asked for the same way
+(of the episode, its season or the whole series), also when the check found nothing.
 """
 import json
 import os
@@ -30,6 +30,7 @@ LOCK_AFTER, LOCK_MIN = 5, 15
 ID = re.compile(r"[0-9a-f]{1,32}")
 REPORT_ID = re.compile(r"[0-9a-f]{16}")
 KINDS = ("stops", "language", "wrong")
+SCOPES = ("episode", "season", "series")
 
 app = Flask(__name__, static_folder=None)
 
@@ -262,7 +263,8 @@ def hand_in(req):
 
 def public(r):
     """A report as its author sees it (no file links)."""
-    keep = ("id", "item", "kind", "note", "at", "title", "status", "verdict", "findings", "replaceable", "replaced_at", "app")
+    keep = ("id", "item", "kind", "note", "at", "title", "status", "verdict", "findings", "replaceable", "replaced_at", "app",
+            "type", "season", "series", "scope", "replaced_n", "manual_n")
     return {k: r.get(k) for k in keep}
 
 
@@ -307,7 +309,7 @@ def api_report_get(rid):
         return jsonify(ok=True, report={"id": rid, "status": "queued" if pending else "checking"})
     if r.get("user") != session["uid"]:
         return jsonify(ok=False), 404
-    if r.get("status") == "done" and any(QUEUE.glob(f"{rid}-replace")):
+    if r.get("status") in ("done", "waiting", "failed") and any(QUEUE.glob(f"{rid}-replace")):
         r["status"] = "replacing"
     return jsonify(ok=True, report=public(r))
 
@@ -322,9 +324,14 @@ def api_report_replace(rid):
         return jsonify(ok=False, message="That report isn't checked yet."), 409
     if r.get("user") != session["uid"]:
         return jsonify(ok=False), 404
-    if not r.get("replaceable") or r.get("status") != "done":
-        return jsonify(ok=False, message="This one can't be replaced from here."), 409
-    hand_in({"action": "replace", "id": rid, "user": session["uid"]})
+    # whatever the check found: the person who watched it may want another copy anyway
+    if r.get("status") not in ("done", "waiting", "failed"):
+        return jsonify(ok=False, message="This one is already being taken care of."), 409
+    b = request.get_json(silent=True) or {}
+    scope = str(b.get("scope") or "episode")
+    if scope not in SCOPES or (scope != "episode" and r.get("type") != "Episode"):
+        return jsonify(ok=False, message="Pick what to replace."), 400
+    hand_in({"action": "replace", "id": rid, "user": session["uid"], "scope": scope})
     return jsonify(ok=True)
 
 

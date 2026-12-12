@@ -126,7 +126,7 @@ cut_replaced_today() { # cut_replaced_today [playback] — releases replaced in 
 
 # cut_replace LINK — prints "replaced|manual|gone<TAB>title<TAB>app"; fails when the app can't be asked
 cut_replace() {
-  local link=$1 p app media fid eps='[]' hist grab gid title
+  local link=$1 search=${2:-search} p app media fid eps='[]' hist grab gid title
   p="/library/${link#"$NINJARR_DATA/library/"}"
   case $p in /library/tv/*) app=sonarr ;; /library/movies/*) app=radarr ;; *) return 1 ;; esac
   arr_use "$app"
@@ -163,12 +163,49 @@ cut_replace() {
   fi
   if [[ $app == sonarr ]]; then
     api DELETE "$BASE/episodefile/$fid" >/dev/null || return 1
-    api POST "$BASE/command" "$(jq -nc --argjson e "$eps" '{name: "EpisodeSearch", episodeIds: $e}')" >/dev/null || true
+    [[ $search == nosearch ]] || api POST "$BASE/command" "$(jq -nc --argjson e "$eps" '{name: "EpisodeSearch", episodeIds: $e}')" >/dev/null || true
   else
     api DELETE "$BASE/moviefile/$fid" >/dev/null || return 1
     api POST "$BASE/command" "{\"name\":\"MoviesSearch\",\"movieIds\":[$media]}" >/dev/null || true
   fi
   printf 'replaced\t%s\t%s\n' "$title" "$app"
+}
+
+# cut_replace_scope LINK episode|season|series — cut_replace for one episode, or for every episode
+# file of its season or series (a viewer who knows the whole season is bad). Each file's release is
+# blocklisted once (a pack only once), the files go, and one season or series search follows, so
+# Sonarr can take a whole new pack. Prints cut_replace's line for every file (link appended as a
+# 4th field). A movie is always one file.
+cut_replace_scope() {
+  local link=$1 scope=${2:-episode} p sid sn files f l out n=0
+  p="/library/${link#"$NINJARR_DATA/library/"}"
+  if [[ $scope == episode || $p != /library/tv/* ]]; then
+    out=$(cut_replace "$link") || return 1
+    printf '%s\t%s\n' "$out" "$link"; return 0
+  fi
+  arr_use sonarr
+  [[ -n "${API_KEY:-}" ]] || return 1
+  sid=$(api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .id) // empty') || return 1
+  [[ -n "$sid" ]] || { printf 'gone\t%s\tsonarr\t%s\n' "${link##*/}" "$link"; return 0; }
+  files=$(api GET "$BASE/episodefile?seriesId=$sid") || return 1
+  sn=$(jq -r --arg p "$p" 'first(.[] | select(.path == $p) | .seasonNumber) // empty' <<<"$files")
+  [[ -n "$sn" ]] || { printf 'gone\t%s\tsonarr\t%s\n' "${link##*/}" "$link"; return 0; }
+  while IFS= read -r f; do
+    [[ "$f" == /library/tv/* && "$f" != *..* ]] || continue
+    l="$NINJARR_DATA$f"
+    [[ -L "$l" ]] || continue
+    out=$(cut_replace "$l" nosearch) || out="failed"$'\t'"${l##*/}"$'\t'sonarr
+    printf '%s\t%s\n' "$out" "$l"
+    [[ $out == replaced* ]] && n=$(( n + 1 ))
+  done < <(jq -r --arg s "$scope" --argjson n "$sn" '.[] | select($s == "series" or .seasonNumber == $n) | .path' <<<"$files")
+  arr_use sonarr
+  if (( n > 0 )); then
+    if [[ $scope == season ]]; then
+      api POST "$BASE/command" "$(jq -nc --argjson s "$sid" --argjson n "$sn" '{name: "SeasonSearch", seriesId: $s, seasonNumber: $n}')" >/dev/null || true
+    else
+      api POST "$BASE/command" "$(jq -nc --argjson s "$sid" '{name: "SeriesSearch", seriesId: $s}')" >/dev/null || true
+    fi
+  fi
 }
 
 # cut_id LINK — a short name for a library link, for Dojo's buttons

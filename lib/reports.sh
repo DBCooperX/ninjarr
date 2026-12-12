@@ -15,12 +15,14 @@
 #   wrong title      the file's length against Sonarr/Radarr's; always waits for you in Dojo
 #
 # The answer goes to .state/reports/out/<id>.json, which the page shows. A damaged file or a missing
-# language comes with a Replace button: the release is blocklisted in Sonarr/Radarr and another one
-# is searched for (cut_replace). Reports have no limits (Chris, 2026-12-12): someone who reports
+# language comes with a Replace button, and every other answer with "Replace anyway" (the checks can
+# miss damage): the release is blocklisted in Sonarr/Radarr and another one is searched for
+# (cut_replace). For an episode they choose: only it, its whole season, or the whole series. Reports have no limits (Chris, 2026-12-12): someone who reports
 # a problem has watched it. Dojo lists every report (Stats → Files).
 #
 # .state/reports/queue/<id>   {"action":"check","id":…,"user":…,"item":…,"kind":"stops|language|wrong","note":…}
-#                             {"action":"replace","id":…,"user":…}   (written by the page; read once, then removed)
+#                             {"action":"replace","id":…,"user":…,"scope":"episode|season|series"}
+#                             (written by the page; read once, then removed)
 # .state/reports/out/<id>.json  the report and its answer (30 days)
 # .state/reports/details/<id>.txt  every app's logs on that title (lib/debug.sh), for Dojo's
 #                             "Copy details"; not in the page's container (30 days)
@@ -156,7 +158,9 @@ report_check() {
   title=$(jq -r 'if .Type == "Episode" then "\(.SeriesName) S\(.ParentIndexNumber // 0 | tostring | if length < 2 then "0" + . else . end)E\(.IndexNumber // 0 | tostring | if length < 2 then "0" + . else . end) · \(.Name)"
                  else "\(.Name)\(if .ProductionYear then " (\(.ProductionYear))" else "" end)" end' <<<"$item_json")
   path=$(jq -r '(.MediaSources[0].Path // .Path) // empty' <<<"$item_json")
-  base=$(jq --arg t "$title" --arg p "$path" '.title = $t | .file = ($p | split("/") | last)' <<<"$base")
+  base=$(jq --arg t "$title" --arg p "$path" --argjson it "$item_json" '.title = $t | .file = ($p | split("/") | last)
+    | .type = ($it.Type // "") | .season = (if $it.Type == "Episode" then ($it.ParentIndexNumber // null) else null end)
+    | .series = (if $it.Type == "Episode" then ($it.SeriesName // "") else null end)' <<<"$base")
   report_write "$id" "$base"                                   # the page shows "looking into it"
   if [[ "$path" != /library/* || "$path" == *..* ]]; then
     report_write "$id" "$(jq '.status = "done" | .verdict = "unknown" | .findings = [{code: "not_library"}]' <<<"$base")"; return 0
@@ -272,29 +276,35 @@ report_check() {
     '.verdict = $v | .status = $s | .findings = $f | .checked_at = $t | .replaceable = ($v == "damaged" or $v == "language_missing")' <<<"$base")"
 }
 
-# report_replace ID [ADMIN] — blocklists the release behind a report and searches for another.
-# From the page only for a damaged file or a missing language; from Dojo
-# (ADMIN=1, jobs report-replace) for any report.
+# report_replace ID [ADMIN] [SCOPE] — blocklists the release behind a report and searches for another.
+# SCOPE: episode (default), season or series — every episode file of that season or series goes,
+# each release blocklisted once, and one search follows (lib/cutcheck.sh cut_replace_scope). The
+# person who reported it may replace it whatever the check found (they watched it: "replace
+# anyway"); a wrong title that waits for you can be replaced from Dojo too (ADMIN=1).
 report_replace() {
-  local id=$1 admin=${2:-0} f r uid link now out state title app
+  local id=$1 admin=${2:-0} scope=${3:-episode} f r link now out state title app l
+  local nr=0 nm=0 first="" firsta=""
+  [[ $scope =~ ^(episode|season|series)$ ]] || scope=episode
   f="$REPORTS_DIR/out/$id.json"
   r=$(cat "$f" 2>/dev/null) || return 1
-  uid=$(jq -r .user <<<"$r"); now=$(date +%s)
-  if [[ "$(jq -r .status <<<"$r")" =~ ^(replaced|manual|dismissed)$ ]]; then return 0; fi
-  if (( ! admin )); then
-    [[ "$(jq -r '.replaceable // false' <<<"$r")" == true && "$(jq -r .status <<<"$r")" == "done" ]] || return 1
-  fi
+  now=$(date +%s)
+  [[ "$(jq -r .status <<<"$r")" =~ ^(done|waiting|failed)$ ]] || return 0
   # the library link this report is about: the one Emby named, if it still points where it did
   link=$(report_link "$r") || { report_write "$id" "$(jq --argjson t "$now" '.status = "gone" | .replaced_at = $t' <<<"$r")"; return 0; }
-  out=$(cut_replace "$link") || { report_write "$id" "$(jq '.status = "failed"' <<<"$r")"; return 1; }
-  IFS=$'\t' read -r state title app <<<"$out"
-  case $state in
-    replaced|manual)
-      cut_log "$app" "$state" "$title" "${link##*/}" report
-      printf '%s\t%s\t%s\t%s\n' "$now" "$state" "$link" "$(readlink "$link" 2>/dev/null)" >>"$ROOT/.state/cutcheck.checked" ;;
-  esac
-  report_write "$id" "$(jq --arg s "$state" --argjson t "$now" --arg a "$app" --argjson adm "$admin" \
-    '.status = $s | .replaced_at = $t | .app = $a | .by_admin = ($adm == 1)' <<<"$r")"
+  out=$(cut_replace_scope "$link" "$scope") || { report_write "$id" "$(jq '.status = "failed"' <<<"$r")"; return 1; }
+  while IFS=$'\t' read -r state title app l; do
+    case $state in
+      replaced|manual)
+        cut_log "$app" "$state" "$title" "${l##*/}" report
+        printf '%s\t%s\t%s\t%s\n' "$now" "$state" "$l" "$(readlink "$l" 2>/dev/null)" >>"$ROOT/.state/cutcheck.checked"
+        if [[ $state == replaced ]]; then nr=$(( nr + 1 )); else nm=$(( nm + 1 )); fi
+        [[ -n "$first" ]] || { first=$state; firsta=$app; } ;;
+    esac
+  done <<<"$out"
+  if (( nr > 0 )); then state=replaced; elif (( nm > 0 )); then state=manual; else state=gone; fi
+  report_write "$id" "$(jq --arg s "$state" --argjson t "$now" --arg a "${firsta:-sonarr}" --argjson adm "$admin" \
+    --arg sc "$scope" --argjson nr "$nr" --argjson nm "$nm" \
+    '.status = $s | .replaced_at = $t | .app = $a | .by_admin = ($adm == 1) | .scope = $sc | .replaced_n = $nr | .manual_n = $nm' <<<"$r")"
 }
 
 # report_link REPORT — the library link of a report's file, if it still points where it did then
@@ -329,7 +339,7 @@ run_reports() {
       replace)
         # only the person who reported it
         [[ "$(jq -r .user "$REPORTS_DIR/out/$id.json" 2>/dev/null)" == "$(jq -r .user <<<"$raw")" ]] || continue
-        report_replace "$id" 0 || true ;;
+        report_replace "$id" 0 "$(jq -r '.scope // "episode"' <<<"$raw")" || true ;;
     esac
   done
   # answers older than 30 days go
