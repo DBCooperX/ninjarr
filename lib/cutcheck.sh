@@ -9,8 +9,9 @@
 # and the end (1 MB each; an MKV's end is taken from its header, as AIOStreams can report it
 # bigger than it is). AIOStreams' newer engine serves a gap as zeros instead of ending the
 # file, so a solid block of zeros (256 KB or more) counts too. A file that stops early, on two looks at least
-# 10 minutes apart, waits for you on Dojo → Stats → Files: a quick read can be wrong (good video holds
-# zeros too), so it replaces nothing on its own. "Replace" (job replace-file) marks its release
+# 10 minutes apart, is then read in full in the background (see "Full read" below): a quick read can
+# be wrong (good video holds zeros too), so it replaces nothing on its own. When the full read can't
+# settle it, the file waits for you on Dojo → Stats → Files. "Replace" (job replace-file) marks its release
 # failed in Sonarr/Radarr (which blocklists it), takes the file out of the library and searches for
 # another release; "Keep" (job keep-file) leaves it be. Every file is looked at again after 30 days,
 # or right after "Check whole library" (lib/libcheck.sh).
@@ -22,7 +23,7 @@
 # .state/cutcheck.suspect  first-at<TAB>path   (stopped early once, looked at again before replacing)
 # .state/cutcheck.review   at<TAB>id<TAB>path<TAB>target   (stopped early on two looks; waits for you)
 # .state/cutcheck.failed   app grabId   (grabs marked failed, so a season pack is marked once)
-# .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file   (for Dojo, 30 days)
+# .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file[<TAB>playback|report|fullread]   (for Dojo, 30 days)
 # .state/cutcheck.days     day<TAB>checked<TAB>stopped-early   (for Dojo, 30 days)
 # .state/cutcheck.json     the last pass and the library's numbers (for Dojo → Stats → Files)
 # .state/cutcheck.holes    first-at<TAB>path<TAB>offset   (zeros AIOStreams served while someone watched)
@@ -232,7 +233,7 @@ cut_suspects() {
         id=$(cut_id "$link")
         grep -qs "^[0-9]*"$'\t'"$id"$'\t' "$rev" || add+="$now"$'\t'"$id"$'\t'"$link"$'\t'"$tgt"$'\n'
         done_+="$now"$'\t'review$'\t'"$link"$'\t'"$tgt"$'\n'
-        cut_say "${link##*/}: stops early — waits for you on Dojo → Stats → Files" warn ;;
+        cut_say "${link##*/}: stops early — read in full next" warn ;;
     esac
   done 3<"$sus"
   [[ -n "${CUT_DRYRUN:-}" ]] && return 0
@@ -249,6 +250,9 @@ cut_review_prune() {
     [[ -L "$link" && "$(readlink "$link")" == "$tgt" ]] && keep+="$at"$'\t'"$id"$'\t'"$link"$'\t'"$tgt"$'\n'
   done <"$rev"
   printf '%s' "$keep" >"$rev.tmp"; mv -f "$rev.tmp" "$rev"
+  local vf="$ROOT/.state/cutcheck.verify"
+  [[ -f "$vf" ]] && awk -F'\t' 'FILENAME == ARGV[1] { w[$2] = 1; next } ($1 in w)' "$rev" "$vf" >"$vf.tmp" && mv -f "$vf.tmp" "$vf"
+  return 0
 }
 
 # cut_review_take ID — prints "path<TAB>target" of a file that waits for you, and takes it off the list
@@ -260,6 +264,7 @@ cut_review_take() {
   done <"$rev"
   [[ -n "$hit" ]] || return 1
   printf '%s' "$keep" >"$rev.tmp"; mv -f "$rev.tmp" "$rev"
+  cut_verify_set "$1"
   printf '%s\n' "$hit"
 }
 
@@ -287,6 +292,132 @@ keep_file() {
   IFS=$'\t' read -r link tgt <<<"$hit"
   printf '%s\tok\t%s\t%s\n' "$(date +%s)" "$link" "$tgt" >>"$ROOT/.state/cutcheck.checked"
   ok "${link##*/} stays"
+}
+
+# Full read: a file the quick read found stopping early twice is then read once from start to end
+# through Emby's own ffmpeg (the same whole-file read a viewer's report gets, lib/reports.sh), in the
+# background, one file at a time and only while nobody is watching (it pulls the whole file from
+# usenet). ffmpeg complains where the video breaks, and AIOStreams logs any zeros it served on the
+# way. Damage found: the release is replaced like one that broke while playing (its own daily
+# limit; past it, the file waits for you and is tried again a day later). Nothing found: the file
+# stays, like pressing Keep. A read that can't finish (Emby away, over 30 minutes) leaves the file
+# for you, and is tried again a day later.
+#
+# .state/cutcheck.verify    id<TAB>reading|unclear|damaged<TAB>at<TAB>detail   (files in .review)
+# .state/cutcheck.verified  at<TAB>fine|replaced|manual|damaged|unclear<TAB>file<TAB>seconds   (30 days, for Dojo)
+CUTCHECK_FULLREAD_DAY=20   # whole files read a day at most
+
+cut_verify_set() { # cut_verify_set ID [STATE [DETAIL]] — without STATE the line goes
+  local f="$ROOT/.state/cutcheck.verify"
+  { [[ ! -f "$f" ]] || awk -F'\t' -v id="$1" '$1 != id' "$f"
+    [[ -z "${2:-}" ]] || printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$(date +%s)" "${3:-}"; } >"$f.tmp"
+  mv -f "$f.tmp" "$f"
+}
+
+cut_verified_log() { # cut_verified_log RESULT LINK SECONDS
+  local f="$ROOT/.state/cutcheck.verified"
+  { [[ ! -f "$f" ]] || awk -F'\t' -v c="$(( $(date +%s) - 30 * 86400 ))" '$1 >= c' "$f"
+    printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "/library/${2#"$NINJARR_DATA/library/"}" "${3:-0}"; } >"$f.tmp"
+  mv -f "$f.tmp" "$f"
+}
+
+# cut_verify_next — "id<TAB>link<TAB>target" of the oldest file waiting for you that hasn't been read
+# in full yet (or whose read couldn't finish, or couldn't be acted on, a day ago or more)
+cut_verify_next() {
+  local rev="$ROOT/.state/cutcheck.review" vf="$ROOT/.state/cutcheck.verify"
+  [[ -s "$rev" ]] || return 0
+  touch "$vf"
+  sort -n "$rev" | awk -F'\t' -v vf="$vf" -v old="$(( $(date +%s) - 86400 ))" '
+    FILENAME == vf { if (!(($2 == "unclear" || $2 == "damaged") && $3 < old)) busy[$1] = 1; next }
+    NF >= 4 && !($2 in busy) { print $2 "\t" $3 "\t" $4; exit }' "$vf" -
+}
+
+cut_fullreads_today() { awk -F'\t' -v c="$(( $(date +%s) - 86400 ))" '$1 >= c' "$ROOT/.state/cutcheck.verified" 2>/dev/null | wc -l; }
+
+# cut_watching — 0 when Emby is playing something to someone now (failing to ask Emby counts as no)
+cut_watching() {
+  local s n
+  s=$(report_emby "/Sessions?ActiveWithinSeconds=600" 2>/dev/null) || return 1
+  n=$(jq '[.[]? | select(.NowPlayingItem != null)] | length' <<<"$s" 2>/dev/null) || return 1
+  (( ${n:-0} > 0 ))
+}
+
+# cut_full_read LINK — "ok", "broken DETAIL" or nothing (couldn't finish): the whole file once, and
+# what AIOStreams logged while serving it
+cut_full_read() {
+  local link=$1 tgt start fr lz
+  tgt=$(cut_target "$link") || return 0
+  start=$(date +%s)
+  fr=$(report_full_read "/library/${link#"$NINJARR_DATA/library/"}") || fr=""
+  if [[ $fr == ok ]]; then
+    lz=$(report_log_zeros "$tgt" "$start")
+    [[ -z "$lz" ]] || fr="broken zeros"
+  fi
+  printf '%s' "$fr"
+}
+
+# verify-files — the background run (ninjarr-fullread, started from the 5-minute pass): reads the
+# files that wait for you in full, one after another, and settles each one it can
+verify_files() {
+  local vf="$ROOT/.state/cutcheck.verify" rev="$ROOT/.state/cutcheck.review"
+  local next id link tgt start secs fr out state title app
+  mkdir -p "$ROOT/.state"
+  exec 7>"$ROOT/.state/cutcheck.verify.lock"
+  flock -n 7 || return 0
+  # holding the lock: a read still marked as running was cut off (a restart) and starts over
+  [[ -f "$vf" ]] && { awk -F'\t' '$2 != "reading"' "$vf" >"$vf.tmp"; mv -f "$vf.tmp" "$vf"; }
+  while next=$(cut_verify_next) && [[ -n "$next" ]]; do
+    IFS=$'\t' read -r id link tgt <<<"$next"
+    if [[ ! -L "$link" || "$(readlink "$link")" != "$tgt" ]]; then   # replaced or gone meanwhile
+      cut_review_take "$id" >/dev/null || true; cut_verify_set "$id"; continue
+    fi
+    if (( $(cut_fullreads_today) >= CUTCHECK_FULLREAD_DAY )); then cut_say "$CUTCHECK_FULLREAD_DAY files read in full today — the rest wait for tomorrow" info; break; fi
+    if cut_watching; then cut_say "someone is watching — the full read waits" info; break; fi
+    cut_verify_set "$id" reading
+    cut_say "${link##*/}: reading the whole file" info
+    start=$(date +%s)
+    fr=$(cut_full_read "$link")
+    secs=$(( $(date +%s) - start ))
+    # you pressed Replace or Keep meanwhile: that stands
+    if ! awk -F'\t' -v id="$id" '$2 == id { f = 1 } END { exit !f }' "$rev" 2>/dev/null; then cut_verify_set "$id"; continue; fi
+    case $fr in
+      ok)
+        cut_review_take "$id" >/dev/null || true
+        printf '%s\tok\t%s\t%s\n' "$(date +%s)" "$link" "$tgt" >>"$ROOT/.state/cutcheck.checked"
+        cut_verify_set "$id"; cut_verified_log fine "$link" "$secs"
+        cut_say "${link##*/}: plays through — kept" ok ;;
+      broken*)
+        if (( $(cut_replaced_today fullread) >= CUTCHECK_MAX_DAY )); then
+          cut_verify_set "$id" damaged "${fr#broken }"; cut_verified_log damaged "$link" "$secs"
+          cut_say "${link##*/}: damaged, but today's replacements are used up — waits for you" warn; continue
+        fi
+        cut_review_take "$id" >/dev/null || true
+        if ! out=$(cut_replace "$link"); then
+          printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$id" "$link" "$tgt" >>"$rev"
+          cut_verify_set "$id" damaged "${fr#broken }"; cut_verified_log damaged "$link" "$secs"; continue
+        fi
+        IFS=$'\t' read -r state title app <<<"$out"
+        cut_verify_set "$id"
+        case $state in
+          replaced|manual)
+            cut_log "$app" "$state" "$title" "${link##*/}" fullread
+            printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$state" "$link" "$tgt" >>"$ROOT/.state/cutcheck.checked"
+            cut_verified_log "$state" "$link" "$secs"
+            cut_say "${link##*/}: damaged — $state" warn ;;
+        esac ;;
+      *)
+        cut_verify_set "$id" unclear; cut_verified_log unclear "$link" "$secs"
+        cut_say "${link##*/}: the full read couldn't finish — waits for you" warn ;;
+    esac
+  done
+}
+
+# cut_verify_start — starts the background run when a file waits to be read in full
+cut_verify_start() {
+  [[ -z "${CUT_DRYRUN:-}" && -n "$(cut_verify_next)" ]] || return 0
+  command -v systemd-run >/dev/null && [[ -d /run/systemd/system ]] || return 0
+  systemctl is-active --quiet ninjarr-fullread 2>/dev/null && return 0
+  systemd-run --quiet --collect --unit=ninjarr-fullread "$ROOT/bootstrap.sh" verify-files >/dev/null 2>&1 || true
 }
 
 # cut_since NOW — looks older than this count as not looked at: 30 days, or since the last
@@ -563,6 +694,7 @@ cutcheck() {
   cut_holes || true
   cut_breaks || true
   cut_scan || true
+  cut_verify_start || true
 }
 
 # check-files [--list] — every library file at once, also ones looked at lately; the ones that stop
@@ -575,5 +707,5 @@ check_files() {
   CUT_SAY=1 CUTCHECK_PER_RUN=1000000 CUTCHECK_SECONDS=1000000 CUTCHECK_SKIP=0 cut_scan
   if [[ -n "${CUT_DRYRUN:-}" ]]; then ok "done — nothing was changed"; return 0; fi
   CUT_SAY=1 CUTCHECK_CONFIRM=0 cut_suspects
-  ok "done — files that stop early wait for you on Dojo → Stats → Files"
+  ok "done — files that stop early are read in full next, in the background (Dojo → Stats → Files)"
 }

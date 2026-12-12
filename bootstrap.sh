@@ -16,7 +16,7 @@
 #                               (F.gpg, a copy from Google Drive, asks for its passphrase)
 #   ./bootstrap.sh drive-setup  also copy every backup, encrypted, to your Google Drive
 #   ./bootstrap.sh import F     one-off import of an older stack (file from migrate/export-legacy.sh)
-#   ./bootstrap.sh check-files  find episodes/movies that stop early; they wait in Dojo (--list: only show them)
+#   ./bootstrap.sh check-files  find episodes/movies that stop early; they're read in full next (--list: only show them)
 #   ./bootstrap.sh check-library  check every release again, right away
 #   ./bootstrap.sh run-reports  look into the problem reports viewers handed in (REPORTS='yes')
 #   ./bootstrap.sh reboot       restart the VM, e.g. after a security update that needs it
@@ -26,7 +26,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="1.16.1"
+NINJARR_VERSION="1.17.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -288,6 +288,8 @@ main() {
     check-files) # check-files [--list] — every library file for an early end, right away
       [[ $EUID -eq 0 ]] || die "run it with sudo"
       LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; check_files "${2:-}"; return 0 ;;
+    verify-files) # the files the quick read suspects, read in full one by one (ninjarr-fullread, from host-status)
+      LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; CUT_SAY=1 verify_files; return 0 ;;
     replace-file|keep-file) # replace-file|keep-file ID — Dojo's buttons for a file the quick read suspects
       LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; "${cmd//-/_}" "${2:-}"; return 0 ;;
     check-library) # every release checked again, right away: AIOStreams' full check and ninjarr's quick read

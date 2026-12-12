@@ -785,13 +785,28 @@ def api_filecheck():
     for r in (ln.split("\t", 1) for ln in _state_lines("cutcheck.suspect")):
         if len(r) == 2 and r[0].isdigit():
             waiting.append({"since": int(r[0]), "file": r[1].rsplit("/", 1)[-1]})
-    review = []   # stopped early on two looks: waits for Replace or Keep
+    # the full read of each (lib/cutcheck.sh verify_files): none yet = queued · reading · unclear · damaged
+    verify = {}
+    for r in (ln.split("\t") for ln in _state_lines("cutcheck.verify")):
+        if len(r) >= 3 and r[1] in ("reading", "unclear", "damaged") and r[2].isdigit():
+            verify[r[0]] = {"state": r[1], "since": int(r[2])}
+    review = []   # stopped early on two looks: read in full next, or waits for Replace or Keep
     for r in (ln.split("\t") for ln in _state_lines("cutcheck.review")):
         if len(r) == 4 and r[0].isdigit() and re.fullmatch(r"[0-9a-f]{12}", r[1]):
             parts = r[2].split("/library/", 1)[-1].split("/")
+            v = verify.get(r[1], {})
             review.append({"at": int(r[0]), "id": r[1], "file": parts[-1],
                            "app": "radarr" if parts[0] == "movies" else "sonarr",
-                           "title": parts[1] if len(parts) > 2 else parts[-1]})
+                           "title": parts[1] if len(parts) > 2 else parts[-1],
+                           "check": v.get("state", "queued"), "check_at": v.get("since", 0)})
+    verified = []   # whole-file reads in 30 days and what came of them
+    cutoff = time.time() - 30 * 86400
+    for r in (ln.split("\t") for ln in _state_lines("cutcheck.verified")):
+        if len(r) == 4 and r[0].isdigit() and int(r[0]) >= cutoff and r[1] in ("fine", "replaced", "manual", "damaged", "unclear"):
+            parts = r[2].split("/library/", 1)[-1].split("/")
+            verified.append({"at": int(r[0]), "result": r[1], "file": parts[-1],
+                             "title": parts[1] if len(parts) > 2 else parts[-1],
+                             "seconds": int(r[3]) if r[3].isdigit() else 0})
     days = {}
     for r in (ln.split("\t") for ln in _state_lines("cutcheck.days")):
         if len(r) == 3 and r[1].isdigit() and r[2].isdigit():
@@ -800,6 +815,7 @@ def api_filecheck():
     span = [today - timedelta(days=i) for i in range(29, -1, -1)]
     return jsonify(summary=summary, waiting=sorted(waiting, key=lambda w: w["since"]),
                    review=sorted(review, key=lambda w: -w["at"]),
+                   verified=sorted(verified, key=lambda w: -w["at"]),
                    reports=viewer_reports(30), reports_on=env_read().get("REPORTS", "no") == "yes",
                    aio=library_check(),
                    events=cutcheck_entries(30),

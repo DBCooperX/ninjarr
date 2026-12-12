@@ -945,15 +945,18 @@ async function fileStats() {
       state: r.state === "done" ? "done" : r.state === "failed" ? "stuck" : "busy" });
   }
   for (const e of d.events) {   // a season pack's episodes on one row
-    const by = e.by === "playback" ? "Playback" : e.by === "report" ? "Viewer report" : "Quick read";
+    const by = e.by === "playback" ? "Playback" : e.by === "report" ? "Viewer report" : e.by === "fullread" ? "Quick read, then full read" : "Quick read";
     const r = found.find(x => x.by === by && x.name === e.title && x.kind === e.state && Math.abs(x.at - e.at) < day);
     if (r) { r.files.push(e.file); continue; }
-    found.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by, why: e.by === "playback" ? "Broke while playing" : e.by === "report" ? "Checked and confirmed" : "Stopped early",
+    found.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by, why: e.by === "playback" ? "Broke while playing" : e.by === "report" ? "Checked and confirmed" : e.by === "fullread" ? "Broke when read from start to end" : "Stopped early",
       what: e.state === "replaced" ? "Replaced" : `<span class="meh" title="${App(e.app)} has no record of grabbing it, so ninjarr can't blocklist it; pick another release there with Interactive Search">Pick another in ${App(e.app)}</span>`,
       state: e.state === "replaced" ? "done" : "stuck" });
   }
   found.sort((x, y) => y.at - x.at);
-  const review = d.review || [], reports = d.reports || [];
+  const review = d.review || [], reports = d.reports || [], verified = d.verified || [];
+  // the quick read's suspects are read in full on their own; only what that couldn't settle needs you
+  const ask = review.filter(r => r.check === "unclear" || r.check === "damaged");
+  const pending = review.filter(r => r.check !== "unclear" && r.check !== "damaged");
   const asks = reports.filter(r => r.status === "waiting");
   const n = k => found.filter(f => f.state === k).length;
   const fixed = n("done") + n("busy"), stuck = n("stuck");
@@ -971,7 +974,8 @@ async function fileStats() {
   const button = `<div class="task"><div><h3>Check the whole library now</h3><p>The full check and the quick read start over on everything, within 5 minutes. Takes a few hours; what's playing goes first.</p></div><div class="actions"><button class="btn" data-job="check-library">Check now</button></div></div>`;
   const tiles = `<div class="now">
       <div><b>${fixed}</b><span>damaged ${fixed === 1 ? "copy" : "copies"} found and replaced in 30 days${n("busy") ? ` · ${n("busy")} still being replaced` : ""}</span></div>
-      ${stuck + review.length + asks.length ? `<div><b class="meh">${stuck + review.length + asks.length}</b><span>need you: see below</span></div>` : ""}
+      ${stuck + ask.length + asks.length ? `<div><b class="meh">${stuck + ask.length + asks.length}</b><span>need you: see below</span></div>` : ""}
+      ${pending.length ? `<div><b>${pending.length}</b><span>${pending.length === 1 ? "file that may be damaged is" : "files that may be damaged are"} being read from start to end</span></div>` : ""}
       ${relPct != null ? `<div><b>${relPct}%</b><span>of ${plural(a.releases, "release")} fully checked${sweep && eta ? ` · done in about ${plural(eta, "hour")}` : ""}</span></div>` : ""}
       ${filePct != null ? `<div><b>${filePct}%</b><span>of ${plural(lib, "file")} quick-read in 30 days${fileLeft ? ` · done in about ${fileHours < 1 ? "an hour" : plural(fileHours, "hour")}` : ""}</span></div>` : ""}
     </div>`;
@@ -980,9 +984,13 @@ async function fileStats() {
       ${list.map(f => `<tr><td class="muted">${f.at ? esc(when(f.at)) : "–"}</td><td${f.files && f.files.length === 1 ? ` title="${esc(f.files[0])}"` : ""}>${esc(f.name)}${tip(f)}</td><td class="muted">${f.why}</td><td class="muted">${f.by}</td><td>${f.what}</td></tr>`).join("")}</tbody></table></div>`;
   const needs = found.filter(f => f.state === "stuck");
   // the quick read only reports: what it found twice waits here for Replace or Keep
-  const reviewTable = `<p class="lead-s">The quick read found ${review.length === 1 ? "this file" : "these files"} stopping early twice. That's often damage, but good video can look the same, so nothing was changed. Play a minute past the middle: if it stops or jumps, replace it.</p>
-    <div class="tablewrap"><table class="ptable"><thead><tr><th>Found</th><th>File</th><th></th></tr></thead><tbody>
-    ${review.map(r => `<tr><td class="muted">${esc(when(r.at))}</td><td title="${esc(r.file)}">${esc(r.title)}<div class="muted small">${esc(r.file)}</div></td>
+  const fullNote = r => r.check === "damaged"
+    ? `Broke when read from start to end, but today's ${m ? m.max_day : 10} automatic replacements are used up. Tried again in a day.`
+    : "Couldn't be read to the end just now (Emby busy or away). Tried again in a day.";
+  const reviewTable = `<p class="lead-s">The quick read found ${ask.length === 1 ? "this file" : "these files"} stopping early twice, and reading the whole file didn't settle it on its own. Replace blocklists the release and fetches another; Keep leaves it.</p>
+    <div class="tablewrap"><table class="ptable"><thead><tr><th>Found</th><th>File</th><th>Full read</th><th></th></tr></thead><tbody>
+    ${ask.map(r => `<tr><td class="muted">${esc(when(r.at))}</td><td title="${esc(r.file)}">${esc(r.title)}<div class="muted small">${esc(r.file)}</div></td>
+      <td class="muted">${fullNote(r)}</td>
       <td class="actions"><button class="btn primary" data-qjob="replace-file ${esc(r.id)}" title="Blocklist this release in ${App(r.app)} and fetch another">Replace</button> <button class="btn" data-qjob="keep-file ${esc(r.id)}" title="It plays fine: leave it, read again in 30 days">Keep</button></td></tr>`).join("")}</tbody></table></div>`;
 
   // viewers' reports (the "Report a problem" page): a wrong movie or episode waits for you
@@ -1023,7 +1031,20 @@ async function fileStats() {
       ${reports.map(r => `<tr><td class="muted">${esc(when(r.at))}<div class="small">${esc(r.name)}</div></td><td title="${esc(r.file)}">${esc(r.title)}${r.note ? `<div class="muted small">“${esc(r.note)}”</div>` : ""}</td>
         <td class="muted">${KIND[r.kind]}</td><td class="muted">${esc(fact(r)) || "–"}</td><td>${answer(r)}${r.details ? `<div><button class="btn small" data-details="${esc(r.id)}" title="Every app's logs on this title, keys and addresses blanked out: paste it into a bug report or a chat">Copy details</button></div>` : ""}</td></tr>`).join("")}</tbody></table></div>` : ""}`) : "";
 
-  const how = fold("files.how", "How the checks work", "three checks, all the time", `
+  const RESULT = { fine: "Played through: kept", replaced: "Broke: replaced", manual: `<span class="meh">Broke: pick another in Sonarr or Radarr</span>`,
+    damaged: `<span class="meh">Broke: waits for you</span>`, unclear: `<span class="meh">Couldn't read to the end</span>` };
+  const vn = k => verified.filter(v => v.result === k).length;
+  const fullRead = `
+    <h3 class="sub">Full read, by ninjarr</h3>
+    <p class="lead-s">A file the quick read finds stopping early twice is then read from start to end through Emby's own player. That pulls the whole file from usenet, so it's one file at a time, and only while nobody is watching. If the video breaks, the release is replaced (at most ${m ? plural(m.max_day, "release") : "10 releases"} a day). If it plays through, it stays. If the read can't finish, the file waits for you under "What needs you".</p>
+    <div class="wfacts">
+      ${pending.length ? pending.map(r => `<span>${esc(r.title)}: ${r.check === "reading" ? `being read now (since ${esc(when(r.check_at))})` : "waits its turn (starts when nobody is watching)"}</span>`).join("") : `<span>Nothing waiting to be read.</span>`}
+      ${verified.length ? `<span>In 30 days: ${plural(verified.length, "file")} read in full, ${vn("fine")} played through and stayed, ${vn("replaced") + vn("manual")} broke and ${vn("replaced") + vn("manual") === 1 ? "was" : "were"} replaced</span>` : ""}
+    </div>
+    ${verified.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>File</th><th>Result</th><th>Took</th></tr></thead><tbody>
+      ${verified.map(v => `<tr><td class="muted">${esc(when(v.at))}</td><td title="${esc(v.file)}">${esc(v.title)}<div class="muted small">${esc(v.file)}</div></td><td>${RESULT[v.result]}</td><td class="muted">${v.seconds >= 60 ? `${Math.round(v.seconds / 60)} min` : `${v.seconds} s`}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+
+  const how = fold("files.how", "How the checks work", "four checks, all the time", `
     <h3 class="sub">Full check, by AIOStreams</h3>
     <p class="lead-s">Asks your usenet providers for every part of each release. Finds damage anywhere in a release, even in parts nobody has watched yet. New releases are checked often, ones older than a month once a month.</p>
     ${a ? `<div class="wfacts">
@@ -1035,7 +1056,7 @@ async function fileStats() {
     <h3 class="sub">While playing, by ninjarr</h3>
     <p class="lead-s">Some releases have every part on usenet, yet one part holds a few KB of zeros. The checks above can miss that; it shows when someone plays it. Others have pieces that don't fit together, so the video keeps breaking at the same spot. ninjarr reads AIOStreams' log every 5 minutes and finds the file it was serving. It replaces it if the zeros are still there 10 minutes later, or if the same spot broke 3 times within 10 minutes (at most ${m ? plural(m.max_day, "release") : "10 releases"} a day; a season pack counts as one).</p>
     <h3 class="sub">Quick read, by ninjarr</h3>
-    <p class="lead-s">Reads a little at the start, middle and end of every file, the way Emby does. Finds files that stop early or come back empty. A file that does it twice, 10 minutes apart, is listed under "What needs you" for you to replace or keep: a quick read can be wrong, so it changes nothing on its own.</p>
+    <p class="lead-s">Reads a little at the start, middle and end of every file, the way Emby does. Finds files that stop early or come back empty. A quick read can be wrong (good video can look the same), so it changes nothing on its own: a file that does it twice, 10 minutes apart, gets the full read below.</p>
     ${m ? `<div class="wfacts">
       <span>Last run ${esc(when(m.at))}: ${m.pass.files ? `${plural(m.pass.files, "file")} in ${m.pass.seconds} s${m.pass.stopped ? `, ${m.pass.stopped} stopped early` : ""}` : "nothing due"}. Up to ${m.per_run} files every 5 minutes; each file again after 30 days</span>
       ${m.waiting ? `<span>${plural(m.waiting, "file")} stopped early once and ${m.waiting === 1 ? "is" : "are"} checked again in 10 minutes</span>` : ""}
@@ -1047,11 +1068,12 @@ async function fileStats() {
       <div><h3 class="sub">Stopped early</h3><div class="panel wchart">${colChart({ labels: d.labels, height: 130, every: 5, series: [{ name: "Stopped early", color: "var(--s2)", values: d.stopped }] })}<p class="cap">Files that stopped early on their first read each day.</p></div></div>
     </div>
     ${d.waiting.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>Stopped early once, read again soon</th><th>Since</th></tr></thead><tbody>
-      ${d.waiting.map(w => `<tr><td>${esc(w.file)}</td><td class="muted">${esc(when(w.since))}</td></tr>`).join("")}</tbody></table></div>` : ""}` : `<p class="lead-s">The first files are read within 5 minutes of an update.</p>`}`);
+      ${d.waiting.map(w => `<tr><td>${esc(w.file)}</td><td class="muted">${esc(when(w.since))}</td></tr>`).join("")}</tbody></table></div>` : ""}` : `<p class="lead-s">The first files are read within 5 minutes of an update.</p>`}
+    ${fullRead}`);
 
   return `<p class="lead-s">Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them and has Sonarr or Radarr fetch a working copy, so you don't have to.</p>
     ${tiles}
-    ${needs.length || review.length || asks.length ? `<div class="wchap"><h2 class="chap">What needs you</h2></div>${[asks.length && askTable, review.length && reviewTable, needs.length && table(needs)].filter(Boolean).join(`<div style="height:16px"></div>`)}` : ""}
+    ${needs.length || ask.length || asks.length ? `<div class="wchap"><h2 class="chap">What needs you</h2></div>${[asks.length && askTable, ask.length && reviewTable, needs.length && table(needs)].filter(Boolean).join(`<div style="height:16px"></div>`)}` : ""}
     <div class="wchap"><h2 class="chap">Replaced in the last 30 days</h2></div>
     ${found.some(f => f.state !== "stuck") ? table(found.filter(f => f.state !== "stuck")) : `<p class="lead-s">Nothing damaged found in the last 30 days.</p>`}
     ${button}
