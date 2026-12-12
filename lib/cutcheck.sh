@@ -11,7 +11,7 @@
 # file, so a solid block of zeros (256 KB or more) counts too. A file that stops early, on two looks at least
 # 10 minutes apart, is then read in full in the background (see "Full read" below): a quick read can
 # be wrong (good video holds zeros too), so it replaces nothing on its own. When the full read can't
-# settle it, the file waits for you on Dojo → Stats → Files. "Replace" (job replace-file) marks its release
+# settle it, the file waits for you on Dojo → Library. "Replace" (job replace-file) marks its release
 # failed in Sonarr/Radarr (which blocklists it), takes the file out of the library and searches for
 # another release; "Keep" (job keep-file) leaves it be. Every file is looked at again after 30 days,
 # or right after "Check whole library" (lib/libcheck.sh).
@@ -25,7 +25,7 @@
 # .state/cutcheck.failed   app grabId   (grabs marked failed, so a season pack is marked once)
 # .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file[<TAB>playback|report|fullread]   (for Dojo, 30 days)
 # .state/cutcheck.days     day<TAB>checked<TAB>stopped-early   (for Dojo, 30 days)
-# .state/cutcheck.json     the last pass and the library's numbers (for Dojo → Stats → Files)
+# .state/cutcheck.json     the last pass and the library's numbers (for Dojo → Library)
 # .state/cutcheck.holes    first-at<TAB>path<TAB>offset   (zeros AIOStreams served while someone watched)
 # .state/cutcheck.logat    up to when AIOStreams' log was read
 #
@@ -707,5 +707,5 @@ check_files() {
   CUT_SAY=1 CUTCHECK_PER_RUN=1000000 CUTCHECK_SECONDS=1000000 CUTCHECK_SKIP=0 cut_scan
   if [[ -n "${CUT_DRYRUN:-}" ]]; then ok "done — nothing was changed"; return 0; fi
   CUT_SAY=1 CUTCHECK_CONFIRM=0 cut_suspects
-  ok "done — files that stop early are read in full next, in the background (Dojo → Stats → Files)"
+  ok "done — files that stop early are read in full next, in the background (Dojo → Library)"
 }

@@ -14,7 +14,7 @@
 # logs a replacement for it every time. libcheck_park takes those out of the checks, only when
 # Sonarr/Radarr finished replacing it and no library file points at it any more.
 #
-# .state/libcheck.json   the numbers Dojo → Stats → Files shows
+# .state/libcheck.json   the numbers Dojo → Library shows
 # .state/libcheck.since  epoch ms: when ninjarr first asked for full checks (earlier ones were samples)
 # .state/libcheck.asked  epoch s: the last "Check whole library"
 
@@ -107,7 +107,7 @@ check_library() {
   local db n
   mkdir -p "$ROOT/.state"
   date +%s >"$ROOT/.state/libcheck.asked"
-  ok "ninjarr's quick read looks at every file again, starting within 5 minutes (Stats → Files shows how far it got)"
+  ok "ninjarr's quick read looks at every file again, starting within 5 minutes (Dojo → Library → Checks running shows how far it got)"
   db=$(libcheck_db) || { warn "AIOStreams' database isn't there — is AIOStreams set up?"; return 0; }
   command -v sqlite3 >/dev/null || die "sqlite3 is missing — run ./bootstrap.sh once, it installs it"
   libcheck_since >/dev/null
@@ -121,7 +121,7 @@ check_library() {
 
 # housekeeping — once a day, from host-status: app versions no container uses any more and older
 # than a week (a week's stay, for going back after an update without a download), and Dojo's old
-# build steps. What it freed goes to .state/housekeeping.json (Dojo → Stats → Server).
+# build steps. What it freed goes to .state/housekeeping.json (Dojo → Server).
 housekeeping() {
   local f="$ROOT/.state/housekeeping.json" now last before after root
   now=$(date +%s)

@@ -76,7 +76,7 @@ try_version() { # try_version APP TAG
     if doctor; then
       rm -f "$TRY_DIR/$app.failed.json"
       jq '.state = "running"' "$TRY_DIR/$app.json" >"$TRY_DIR/$app.json.new" && mv "$TRY_DIR/$app.json.new" "$TRY_DIR/$app.json"
-      ok "${app^} runs $tag. If something feels off later: Dojo → System → Go back (or ./bootstrap.sh revert-version $app)"
+      ok "${app^} runs $tag. If something feels off later: Dojo → Server → App versions → Go back (or ./bootstrap.sh revert-version $app)"
       return 0
     fi
   fi

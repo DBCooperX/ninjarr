@@ -107,7 +107,7 @@ memory_status() {
     '{total_mb: $total, available_mb: $avail, swap_mb: $swt, swap_used_mb: ($swt - $swf), apps: $apps, oom: $oom}'
 }
 
-# The VM itself, since the last run, for Dojo's Stats → System: CPU, how much of the time apps
+# The VM itself, since the last run, for Dojo → Server: CPU, how much of the time apps
 # were stuck waiting for memory (the kernel's pressure figures; they rise before a VM freezes,
 # while "memory in use" can still look fine), the data disk, and how often Docker's DNS had more
 # lookups waiting than it can hold. A line per run goes to .state/system.tsv (7 days: time, CPU %,

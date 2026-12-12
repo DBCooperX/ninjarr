@@ -34,6 +34,7 @@ from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, J
                     setup_mode)
 from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports, viewer_reports
 from stack import _core, arr_link, compute_stack, is_play, src_link, ts
+import story
 import sysstats
 import upstream
 from flask import Flask, Response, abort, jsonify, request, send_file, session
@@ -511,7 +512,7 @@ def api_dispatcharr_connect():
         return jsonify(ok=False, message="Another job is still running. Try again when it's done.")
     env_write({"DISPATCHARR_API_KEY": key})
     queue_job("settings")       # the host takes the key over now, no rebuild needed
-    return jsonify(ok=True, message="Connected. Stats → Watching now shows what's playing through Dispatcharr.")
+    return jsonify(ok=True, message="Connected. Watching now shows what's playing through Dispatcharr.")
 
 
 @app.post("/api/test/<kind>")
@@ -1092,7 +1093,7 @@ def api_drive_setup():
 def api_drive_restore():
     """First-run setup: restore one of the backups on Drive with the passphrase typed here."""
     if not setup_mode():
-        return jsonify(ok=False, message="This is for a new machine. Use Restore under System → Backups."), 409
+        return jsonify(ok=False, message="This is for a new machine. Use Restore under Server → Backups."), 409
     body = request.get_json(silent=True) or {}
     name, pw = str(body.get("name", "")), str(body.get("passphrase", ""))
     if not DRIVE_NAME.match(name):
@@ -1684,35 +1685,6 @@ def api_quality_dismiss():
 
 
 # ─────────────────────────────────────────────── home: what's on, what's new, the week in numbers
-def emby_admin_id(env):
-    users = get_json("emby", "/emby/Users", env, []) or []
-    admin = next((u for u in users if (u.get("Policy") or {}).get("IsAdministrator")), users[0] if users else None)
-    return admin and admin.get("Id")
-
-
-def recently_added(env, limit=14):
-    """Emby's "latest" shelf: one entry per new movie, and per series with new episodes."""
-    uid = cached("emby-admin", 3600, lambda: emby_admin_id(env))
-    if not uid:
-        return []
-    items = get_json("emby", f"/emby/Users/{uid}/Items/Latest?Limit={limit}&GroupItems=true"
-                     "&IncludeItemTypes=Episode,Movie&Fields=DateCreated,ProductionYear", env, []) or []
-    server = (get_json("emby", "/emby/System/Info/Public", env, {}) or {}).get("Id", "")
-    out = []
-    for x in items:
-        t = x.get("Type")
-        if t == "Episode":
-            title, sub, art = x.get("SeriesName") or x.get("Name"), f"S{x.get('ParentIndexNumber', 0):02d}E{x.get('IndexNumber', 0):02d}", x.get("SeriesId")
-        elif t in ("Series", "Season"):
-            n = x.get("ChildCount") or (x.get("UserData") or {}).get("UnplayedItemCount")
-            title, sub, art = x.get("SeriesName") or x.get("Name"), f"{n} new episodes" if n and n > 1 else "new episode", x.get("SeriesId") or x.get("Id")
-        else:
-            title, sub, art = x.get("Name"), str(x.get("ProductionYear") or ""), x.get("Id")
-        out.append({"title": title, "sub": sub, "art": art, "kind": "movie" if t == "Movie" else "series", "added": ts(x.get("DateCreated")),
-                    "link": {"app": "Emby", "port": 8096, "path": f"/web/index.html#!/item?id={x.get('Id')}&serverId={server}"}})
-    return out
-
-
 @app.get("/api/home")
 def api_home():
     env = env_read()
@@ -1722,7 +1694,7 @@ def api_home():
         now.append({k: p.get(k) for k in ("user", "user_id", "title", "grp", "kind", "via", "device", "client", "method", "paused")}
                    | {"art": p.get("group_id") or p.get("item_id"), "pct": pct})
     t = history.totals(time.time() - 7 * 86400) or {}
-    return jsonify(now=now, recent=cached("recent-added", 120, lambda: recently_added(env)),
+    return jsonify(now=now,
                    stuck=cached("stuck-imports", 20, lambda: stuck_imports(env)),
                    week={"hours": t.get("hours"), "plays": t.get("plays"), "viewers": t.get("viewers"), "titles": t.get("titles")},
                    traffic=sysstats.today_traffic(STATE))
@@ -1784,6 +1756,42 @@ def api_watching_title():
 
 
 ART = Path("/dojo-data/art")
+
+
+@app.get("/api/story")
+def api_story():
+    """A title's page: its story across Seerr, Sonarr or Radarr, ninjarr's checks, viewer reports and plays."""
+    grp, via = (request.args.get("grp") or "").strip()[:200], request.args.get("via") or None
+    if not grp or via == "livetv":
+        return jsonify(ok=True, events=[], earlier=0)
+    env = env_read()
+    return jsonify(ok=True, **cached(f"story-{grp}", 60, lambda: collect_story(env, grp, via)))
+
+
+def collect_story(env, grp, via):
+    plays = history.rows(grp=grp, via=via) or []
+    movie = story.split_year(grp)[1] is not None or any(p.get("kind") == "movie" for p in plays)
+    kind = "movie" if movie else "episode"
+    item, hist = None, []
+    if movie:
+        item = story.find_item(get_json("radarr", "/api/v3/movie", env, []), grp)
+        if item:
+            hist = get_json("radarr", f"/api/v3/history/movie?movieId={item['id']}", env, []) or []
+    else:
+        item = story.find_item(get_json("sonarr", "/api/v3/series", env, []), grp)
+        if item:
+            hist = get_json("sonarr", f"/api/v3/history/series?seriesId={item['id']}&includeEpisode=true", env, []) or []
+    reqs = []
+    if item:
+        for r in (get_json("seerr", "/api/v1/request?take=100&skip=0&sort=added", env, {}) or {}).get("results", []):
+            m = r.get("media") or {}
+            if (item.get("tmdbId") and m.get("tmdbId") == item.get("tmdbId")) or (item.get("tvdbId") and m.get("tvdbId") == item.get("tvdbId")):
+                reqs.append(r)
+    want = story.norm(story.split_year(grp)[0])
+    mine = lambda t: story.norm(t).startswith(want) if want else False
+    cut = [c for c in cutcheck_entries(365) if mine(c["title"])]
+    reps = [r for r in viewer_reports(365) if mine(r["title"])]
+    return story.build_story(grp, kind, hist, reqs, cut, reps, plays, ts)
 
 
 @app.get("/api/art/<item_id>")
@@ -2259,7 +2267,7 @@ def watch_for_push():
                     k = fresh[0]
                     notify("broken", {"Waiting for memory": "The VM is short of memory", "Memory trend": "An app keeps growing",
                                       "Swap": "The VM is short of memory", "DNS": "DNS lookups piled up", "Disk": "The disk is filling up"}[k],
-                           sysw[k], "/#stats/system", tag="system")
+                           sysw[k], "/#server", tag="system")
                 if set(sysw) != told:
                     PUSH.mark("system", sorted(sysw))
             if n % 5 == 0 and _notifier[0].wanted("broken"):
@@ -2291,7 +2299,7 @@ def watch_for_push():
                     if e["state"] == "replaced" and e["by"] == "report":
                         notify("broken", "A viewer had a copy replaced",
                                f"{e['title']}: they reported it and the check confirmed it. {e['app'].capitalize()} is getting another copy.",
-                               "/#stats/files", tag="cutcheck")
+                               "/#library", tag="cutcheck")
                     elif e["state"] == "replaced":
                         notify("broken", "Replaced a damaged copy",
                                f"{e['title']} stopped playing after a few minutes. {e['app'].capitalize()} is getting another copy.",
@@ -2311,7 +2319,7 @@ def watch_for_push():
                 if fresh:
                     r = fresh[0]
                     notify("broken", "A viewer reported a problem", f"{r['name']} says {r['title']} is the wrong movie or episode. "
-                           "Stats → Files has Replace and Keep.", "/#stats/files", tag="reports")
+                           "Dojo → Library has Replace and Keep.", "/#library", tag="reports")
                 if asks and (last is None or asks[0]["at"] > last):
                     PUSH.mark("reports", asks[0]["at"])
                 elif last is None:
@@ -2323,13 +2331,13 @@ def watch_for_push():
                     late = time.time() - newest["mtime"] > 30 * 3600
                     if late and PUSH.seen("backup_late") != newest["name"]:
                         notify("backup", "No backup last night",
-                               f"The newest one is from {newest['when']}. Dojo → System → Back up now shows what's wrong.",
-                               "/#system", tag="backup")
+                               f"The newest one is from {newest['when']}. Dojo → Server → Back up now shows what's wrong.",
+                               "/#server", tag="backup")
                         PUSH.mark("backup_late", newest["name"])
                 dr = drive_state(env)
                 if dr and dr["ok"] is False and dr["at"] and PUSH.seen("drive_fail") != dr["at"]:
                     notify("backup", "Backup didn't reach Google Drive", (dr["message"] or "The upload failed.")[:180],
-                           "/#system", tag="drive")
+                           "/#server", tag="drive")
                     PUSH.mark("drive_fail", dr["at"])
                 hs = host_status() or {}
                 due = bool(hs.get("reboot_required"))
@@ -2357,7 +2365,7 @@ def watch_for_push():
                 if news and news.get("behind") and news.get("sha") and PUSH.seen("update") != news["sha"]:
                     first = (news.get("changes") or [{}])[0].get("title", "")
                     notify("update", f"ninjarr {news.get('version') or 'update'} is out",
-                           (first.split(": ", 1)[-1] if first else "") + " — Dojo → System → Update.", "/#system", tag="update")
+                           (first.split(": ", 1)[-1] if first else "") + " — Dojo → Server → Update.", "/#server", tag="update")
                     PUSH.mark("update", news["sha"])
         except Exception as e:  # a watcher must never die: log and look again next minute
             print(f"push watcher: {type(e).__name__}: {e}", flush=True)

@@ -222,7 +222,7 @@ drive_setup() {
   # shellcheck disable=SC2012  # ninjarr's own names, nothing ls could mangle
   newest=$(ls -1t "$(backup_dir)"/ninjarr-*.tar.gz 2>/dev/null | head -n 1) || true
   if [[ -n "$newest" ]]; then drive_upload "$newest" || true
-  else info "no backup yet — the next one (tonight, or Dojo → System → Back up now) goes to Drive too"; fi
+  else info "no backup yet — the next one (tonight, or Dojo → Server → Back up now) goes to Drive too"; fi
 }
 
 # ─────────────────────────────────────────────── the same from Dojo
@@ -264,7 +264,7 @@ drive_connect() {
   [[ "$google" == https://accounts.google.com/* ]] || { drive_auth_stop; die "rclone's sign-in didn't point to Google"; }
   jq -n --arg url "$google" --arg state "${url##*state=}" --argjson at "$(date +%s)" \
     '{url: $url, state: $state, at: $at}' >"$d/auth.json.tmp" && mv "$d/auth.json.tmp" "$d/auth.json"
-  ok "Google's sign-in is ready: Dojo → System shows the link"
+  ok "Google's sign-in is ready: Dojo → Server → Backups shows the link"
 }
 
 drive_finish() {

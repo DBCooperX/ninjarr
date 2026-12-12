@@ -18,7 +18,7 @@
 # language comes with a Replace button, and every other answer with "Replace anyway" (the checks can
 # miss damage): the release is blocklisted in Sonarr/Radarr and another one is searched for
 # (cut_replace). For an episode they choose: only it, its whole season, or the whole series. Reports have no limits (Chris, 2026-12-12): someone who reports
-# a problem has watched it. Dojo lists every report (Stats → Files).
+# a problem has watched it. Dojo lists every report (Dojo → Library).
 #
 # .state/reports/queue/<id>   {"action":"check","id":…,"user":…,"item":…,"kind":"stops|language|wrong","note":…}
 #                             {"action":"replace","id":…,"user":…,"scope":"episode|season|series"}

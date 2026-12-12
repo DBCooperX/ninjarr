@@ -369,18 +369,18 @@ def checks(state, hs, check):
     lv = live()
     out = []
     at = lambda t: datetime.fromtimestamp(t).strftime("%H:%M" if now - t < 86400 else "%a %H:%M")
-    more = {"go": "stats/system", "label": "Details"}
+    more = {"go": "server", "label": "Details"}
 
     wait_now = lv.get("wait_some")
     worst = max(day, key=lambda r: r["some"]) if day else None
     if wait_now is not None and wait_now >= 10:
         out.append(check("Server", "Waiting for memory", "warn",
                          f"Apps spent {wait_now:.0f}% of the last minute waiting for memory: the VM is short of it right now. "
-                         "Stats → Server shows which app holds the most.", more))
+                         "Dojo → Server shows which app holds the most.", more))
     elif worst and worst["some"] >= 25:
         out.append(check("Server", "Waiting for memory", "warn",
                          f"At {at(worst['t'])} apps spent {worst['some']:.0f}% of five minutes waiting for memory — the VM was short "
-                         "of it then. Stats → Server shows who held what.", more))
+                         "of it then. Dojo → Server shows who held what.", more))
 
     mem = (hs or {}).get("memory") or {}
     limits = {a["name"]: a.get("limit_mb") for a in mem.get("apps") or []}

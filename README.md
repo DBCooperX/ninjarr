@@ -3,7 +3,7 @@
 <img src="docs/banner.png" alt="ninjarr" width="420">
 
 **Your own streaming service, built by one command.**
-Request a show, and a minute later it plays in Emby. Nothing is downloaded.
+Ask for a show, and a minute later it plays in Emby. Nothing is downloaded.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-f0621a.svg?style=for-the-badge)](LICENSE)
 [![Shell](https://img.shields.io/badge/shell-bash-f0621a.svg?style=for-the-badge&logo=gnubash&logoColor=white)](bootstrap.sh)
@@ -13,22 +13,20 @@ Request a show, and a minute later it plays in Emby. Nothing is downloaded.
 
 ---
 
-ninjarr turns a fresh Debian VM into a complete home media server. You answer a few questions in your browser; it installs the apps, connects every one of them to the others, and checks that it all works.
+ninjarr turns a fresh Debian or Ubuntu VM into a complete home media server. You answer a few questions in your browser. ninjarr installs the apps, connects each one to the others, checks that the whole chain works, and then keeps it working.
 
-Films and series come from **usenet** and are **streamed on demand** instead of downloaded, so a library of thousands of episodes fits on a 40 GB disk.
+Films and series come from **usenet** and are **streamed as you watch** instead of downloaded, so a library of thousands of episodes fits on a 40 GB disk.
 
-<p align="center"><img src="docs/dojo.png" alt="Dojo, ninjarr's control panel: everything works, the streaming chain, what's playing and what's new" width="820"></p>
+<p align="center"><img src="docs/dojo.png" alt="Dojo's Home page: two things that need you, each with its buttons, what's playing now, the week in three numbers and the streaming chain" width="860"></p>
 
 ## What you get
 
-- **Emby** to watch on your TV, phone or browser, with **Seerr** to request new titles.
-- **Dojo**, a control panel: is everything working (with a fix button when not), who's watching what, watch stats, settings, backups and updates. Works on your phone, with push notifications.
+- **Emby** to watch on your TV, phone or browser, and **Seerr** to ask for new films and series.
+- **Dojo**, one calm control panel for the whole stack. It tells you what needs you, and stays quiet when nothing does.
 - **Your language first.** Releases in your audio language win, then the best picture.
-- **Self-healing.** Dead releases are found every night and replaced by themselves.
-- **Optional:** live TV from your IPTV provider, HTTPS access from outside your home, hardware transcoding.
-- **Safe updates.** App versions are tested every night before they reach you; every update backs up first.
-
-<p align="center"><img src="docs/demo.gif" alt="a first ninjarr run: a few questions, then the whole stack builds and wires itself" width="760"></p>
+- **It heals itself.** Damaged or vanished releases are found and replaced without you.
+- **Safe updates.** New app versions are tested every night before they reach you, and every update backs up first.
+- **Optional:** live TV from your IPTV provider, HTTPS from outside your home, hardware transcoding, encrypted backups on Google Drive, and a page where the people who watch can report a broken file.
 
 ## How it works
 
@@ -43,14 +41,14 @@ Films and series come from **usenet** and are **streamed on demand** instead of 
                  Emby plays it; AIOStreams streams the bytes as you watch
 ```
 
-Every app is a well-known open-source tool; ninjarr is the glue that sets them up and keeps them connected.
+Every part is a well-known open-source app. ninjarr is the glue: it sets them up, keeps them connected, and Dojo shows the chain as one thing.
 
 > **Indexer rules:** some indexers forbid streaming tools. In ninjarr only Sonarr and Radarr talk to your indexer, exactly as in a normal download setup. Whether streaming is allowed is still between you and your indexer.
 
 ## What you need
 
 - **A usenet provider** (Eweka, Newshosting, Easynews, …) and **an NZB indexer**.
-- **A VM** with Debian 12/13 or Ubuntu 22.04+: 2 cores, 4 GB RAM, 40 GB disk. A VM, not an LXC container (AIOStreams needs FUSE).
+- **A VM** with Debian 12/13 or Ubuntu 22.04+: 2 cores, 4 GB RAM, 40 GB disk. It must be a VM, not an LXC container, because AIOStreams needs FUSE.
 
 ## Install
 
@@ -68,38 +66,65 @@ git clone https://github.com/DBCooperX/ninjarr.git /opt/ninjarr-src
 cd /opt/ninjarr-src && ./bootstrap.sh
 ```
 
-The terminal shows a link and a six-digit code. Open the link, enter the code and answer the questions: your login, usenet provider, indexer and language. Every login is tested before anything is built. Press **Build** and watch it set everything up.
+The terminal shows a link and a six-digit code. Open the link, enter the code, and answer the questions: your login, usenet provider, indexer and language. Every login is tested before anything is built. Press **Build** and watch it set itself up.
 
-<p align="center"><img src="docs/setup.png" alt="ninjarr's setup in the browser: picking the usenet provider" width="680"></p>
+<p align="center"><img src="docs/demo.gif" alt="a first ninjarr run: a few questions, then the whole stack builds and wires itself" width="720"></p>
+
+<p align="center"><img src="docs/setup.png" alt="ninjarr's setup in the browser: picking the usenet provider" width="640"></p>
+
+When it's done:
 
 | Open | Address | For |
 |---|---|---|
 | **Emby** | `http://<vm>:8096` | Watching |
-| **Seerr** | `http://<vm>:5055` | Requesting films and series |
+| **Seerr** | `http://<vm>:5055` | Asking for films and series |
 | **Dojo** | `http://<vm>:1337` | Everything else |
 
-One username and password works everywhere. The rest (Sonarr, Radarr, Prowlarr, Bazarr, AIOStreams) is linked from Dojo; you rarely need to open it.
-
-**Left for you:** Emby accounts for the rest of the household.
+One username and password works everywhere. The other apps (Sonarr, Radarr, Prowlarr, Bazarr, AIOStreams) are linked from Dojo → Server → Apps; you'll rarely need them. The only thing left for you is Emby accounts for the rest of the household.
 
 ## Dojo
 
-| Page | |
+Dojo has five pages. Each one starts with at most three numbers, then only what needs you, and folds everything else away under a one-line summary. A small number on the menu tells you which page has something waiting.
+
+| Page | Answers |
 |---|---|
-| **Home** | Does everything work, who's watching, what's new, and every app. |
-| **Stats** | Watch history and charts: who watched what, when, on which device and how it played. |
-| **Library** | How well the library plays: missing releases, language, 4K/HDR, upgrades — each with a button that fixes it. |
+| **Home** | Does anything need me? One list from every app, each item with its button. Below it: who's watching now, the week in three numbers, and the chain from request to play. |
+| **Library** | Are the files healthy and complete? Every damaged copy and what became of it in one list, plus what's still missing, requests, indexers and the checks that run in the background. |
+| **Watching** | Who watched what, and how it played. Tap any title for its story. |
+| **Server** | Updates, backups, each app's address and memory, the VM itself, and the tools. |
 | **Settings** | Every setup answer, editable and tested. *Save and apply* re-wires the apps. |
-| **System** | Updates, backups, Google Drive and the VM's own security updates. |
+
+<p align="center"><img src="docs/library.png" alt="Dojo's Library page: three numbers, the two things that need you, and the Fixed by itself list" width="860"></p>
+
+**Every title has a story.** Tap a film or series anywhere in Dojo and see what happened to it across all the apps, in order: who asked for it, which release was picked, when it arrived, who reported a problem, what was replaced, and who watched it.
 
 <p align="center">
-<img src="docs/watching.png" alt="Dojo's watch stats: totals, top series, people and the last play" width="560">
-<img src="docs/home-phone.png" alt="Dojo on a phone" width="210">
+<img src="docs/title.png" alt="A title's story: requested, release picked, in the library, a report, replaced, and watched to the end" width="620">
+<img src="docs/home-phone.png" alt="Dojo's Home page on a phone" width="230">
 </p>
 
-**On your phone:** add Dojo to the home screen and it opens like an app. In Settings → Notifications, turn on push notifications for things like *something broke*, *your request is ready* or *someone started watching*. They arrive even away from home. Both need [Dojo over HTTPS](#access-from-outside).
+**On your phone,** add Dojo to the home screen and it opens like an app. Under Settings → Notifications, turn on push notifications for things like *something broke*, *your request is ready* or *someone started watching*. They arrive even away from home. Both need [Dojo over HTTPS](#access-from-outside).
 
 **Dojo is home-network only.** It can change settings, so it's never exposed to the internet. Treat its login like the VM's root password.
+
+## It heals itself
+
+Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them in four ways and has Sonarr or Radarr fetch a working copy:
+
+- **AIOStreams' full check** asks your usenet provider for every part of each release, before Sonarr or Radarr takes it and again later: new releases often, older ones once a month, whatever is playing first. Missing parts are rebuilt from the release's recovery files where possible (`REPAIR_DAMAGED='no'` turns that off).
+- **While someone plays,** ninjarr reads AIOStreams' log every 5 minutes. A release that keeps breaking at the same spot is replaced.
+- **The quick read** reads a little of every file in the background, the way Emby does. A file that looks wrong is then read **whole**, through Emby's own player, one file at a time and only while nobody watches. Damage gets the release replaced; a file that plays through stays. A file that can't be settled waits on Home with *Replace* and *Keep*.
+- **The people who watch** can report a problem themselves (below).
+
+Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away.
+
+Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
+
+## A page for the people who watch
+
+Turn it on in Dojo → Settings → Report a problem. The people in your household sign in with their Emby login at port 1338 (or `https://help.<your domain>`), see what they played last, and report that it stops or hangs, has the wrong language, or is the wrong film or episode.
+
+The host checks the file the same way as above. A damaged copy or a missing language comes with a *Replace* button; otherwise they're told the file is fine and what likely went wrong on their side, and can still *Replace anyway*. For an episode they choose what goes: just it, its season or the whole series. A wrong film or episode waits for you in Dojo unless they replace it themselves. The page runs in its own container, with no ninjarr settings or API keys.
 
 ## Access from outside
 
@@ -107,11 +132,11 @@ Give ninjarr a domain in Dojo → Settings → Away from home. Emby, Seerr and A
 
 1. Add **DNS records** for those names, pointing at your home's public IP.
 2. **Forward TCP 80 and 443** on your router to the VM.
-3. Optionally, at home, rewrite the same names to the VM in AdGuard, Pi-hole or your router.
+3. Optionally, at home, point the same names at the VM in AdGuard, Pi-hole or your router.
 
 *Check DNS* in Settings tests it. Switch on *Dojo too* for `https://dojo.<domain>`; it still only answers devices on your home network, which is all a phone needs to install it and get notifications.
 
-**Other web apps** in your home, on this VM or another machine, can use the same Caddy: in Settings → Other web apps, enter the address (`wiki.example.org`) and where the app runs (`192.168.1.50:8080`, or `https://…` for an app that only speaks HTTPS). Give the name a DNS record like the others. *Home network only* refuses visits from the internet.
+**Other web apps** in your home can use the same Caddy: in Settings → Other web apps, enter the address (`wiki.example.org`) and where the app runs (`10.0.0.50:8080`, or `https://…` for an app that only speaks HTTPS). *Home network only* turns away visits from the internet.
 
 <details>
 <summary>No certificate? (<code>ERR_SSL_PROTOCOL_ERROR</code>)</summary>
@@ -125,21 +150,21 @@ Turn on live TV in the setup or in Dojo → Settings. ninjarr adds [Dispatcharr]
 
 ## Hardware transcoding
 
-When a device can't play a file directly, Emby converts it. On the CPU that can take a whole core per stream; on an Intel or AMD GPU only a few percent.
+When a device can't play a file directly, Emby converts it. On the CPU that can take a whole core per stream; on an Intel or AMD GPU, only a few percent.
 
 1. **On Proxmox:** enable VT-d (Intel) or AMD-Vi in the BIOS, add `intel_iommu=on iommu=pt` to the host's kernel options, and give the GPU to the VM (Hardware → Add → PCI Device).
-2. **In Dojo:** press *Update*. ninjarr installs the drivers and asks for one restart. Afterwards Home shows *Emby transcodes on the Intel GPU*.
+2. **In Dojo:** press *Update*. ninjarr installs the drivers and asks for one restart.
 
-## Updates and backups
+Dojo → Watching → *How it plays* shows how much Emby had to convert, and why.
 
-### Updates
+## Updates
 
-- **ninjarr:** Dojo → System shows when a new version is out and what's in it. *Update* backs up first, then moves every app to the versions tested for that release.
+- **ninjarr:** Dojo → Server shows when a new version is out and what's in it. *Update* backs up first, then moves every app to the versions tested for that release.
 - **Tested app versions:** every night a bot builds the whole stack with the newest app images and runs every check, including a simulated AIOStreams outage that must not cost the library anything. What passes becomes a new ninjarr release by itself.
-- **Can't wait?** System lists newer app versions. *Try it* upgrades one app and checks everything; if anything fails it rolls back by itself, and *Go back* undoes it later.
-- **The VM** installs security updates nightly and offers *Restart now* when one needs it. System → Maintenance can restart it any time.
+- **Can't wait?** Server → App versions lists newer versions. *Try it* upgrades one app and checks everything; if anything fails it rolls back on its own, and *Go back* undoes it later.
+- **The VM** installs security updates every night and offers *Restart now* when one needs it.
 
-### Backups
+## Backups
 
 Every night ninjarr backs up the settings, every app's data and the watch history (usually a few MB) and keeps the last 7. Download one now and then, set `BACKUP_DIR` to a network share, or let ninjarr copy them to Google Drive.
 
@@ -150,18 +175,9 @@ git clone https://github.com/DBCooperX/ninjarr.git /opt/ninjarr-src && cd /opt/n
 ./bootstrap.sh restore /path/to/ninjarr-20261022-043012.tar.gz
 ```
 
-### Google Drive (optional)
+**Google Drive (optional).** Dojo → Server → Backups → *Connect* links your Drive once. From then on every backup is **encrypted** and copied to a `ninjarr-backups` folder; ninjarr only sees the files it creates there. Drive keeps as many as the VM (`DRIVE_KEEP` to change that), and deleting one in Dojo deletes its copy. When Google turns an upload away, ninjarr tries again after 1, 3 and 10 minutes, and tells you if it still fails.
 
-Dojo → System → Google Drive → *Connect* links your Drive once. From then on:
-
-- Every backup is **encrypted** with a passphrase and copied into a `ninjarr-backups` folder on your Drive. ninjarr only sees the files it creates there, nothing else.
-- Drive **keeps the same backups as the VM**: as many (`DRIVE_KEEP` to change that), and deleting one in Dojo deletes its copy too.
-- When Google is busy and turns an upload away, ninjarr **tries again** after 1, 3 and 10 minutes. Dojo notifies you if it still fails.
-- Dojo → System lists the copies on Drive, each with a *Restore* button.
-
-**Keep the passphrase** (Dojo → System → *Passphrase*) in your password manager. Without it the copies can't be opened.
-
-**On a fresh VM:** run `./bootstrap.sh` as for a new install and choose *Restore a backup from Google Drive* on Dojo's setup page. Connect Drive, pick a backup and type its passphrase; the whole stack comes back with the same login.
+**Keep the passphrase** (Server → Backups → *Passphrase*) in your password manager. Without it the copies can't be opened. On a fresh VM, run `./bootstrap.sh` and choose *Restore a backup from Google Drive* on the setup page.
 
 <details>
 <summary>Google Drive from the terminal</summary>
@@ -178,6 +194,8 @@ Open the `http://127.0.0.1:53682/auth…` link it shows, sign in and allow acces
 To restore a copy by hand, download it from the `ninjarr-backups` folder and run `./bootstrap.sh restore ninjarr-20261022-043012.tar.gz.gpg`; it asks for the passphrase. To stop the copies, press *Disconnect* in Dojo or set `DRIVE_BACKUP='no'` in ninjarr.env.
 </details>
 
+## Reference
+
 <details>
 <summary>Terminal commands</summary>
 
@@ -190,6 +208,7 @@ To restore a copy by hand, download it from the `ninjarr-backups` folder and run
 ./bootstrap.sh backup       # back up now
 ./bootstrap.sh restore F    # restore a backup (a path, or a name from the backup folder)
 ./bootstrap.sh drive-setup  # copy every backup, encrypted, to Google Drive
+./bootstrap.sh check-files --list   # files that stop early, without changing anything
 ./bootstrap.sh try-version sonarr 4.0.20.3014-ls329   # try a newer app, roll back if it fails
 ./bootstrap.sh revert-version sonarr                  # undo the try
 ./bootstrap.sh import F     # bring over an existing stack (below)
@@ -236,14 +255,10 @@ So *German 4K* beats *German 1080p*, which beats *English 4K*. An English file i
 <details>
 <summary>Good to know</summary>
 
-- **It depends on usenet.** When a release disappears, a replacement is found overnight. A rare title with no complete copy left can't be replaced.
+- **It depends on usenet.** A rare title with no complete copy left can't be replaced.
 - **Settings ninjarr manages are locked** in AIOStreams' dashboard. Change them in Dojo.
-- **Every app has a memory ceiling.** One that runs away is cut off at its ceiling instead of freezing the VM, and Dojo tells you which. Raise one with e.g. `EMBY_MEM='8g'` in `ninjarr.env`.
-- **Stats → Server** shows the VM itself: CPU, memory, network, disk and each app against its ceiling. Home warns before trouble, such as an app nearing its ceiling or the disk filling up.
-- **Old app versions are cleared once a day.** Every update leaves the previous app images on disk; ninjarr removes the ones no app uses any more after a week (kept that long so you can go back) and shows what it freed on Stats → Server.
-- **Broken file names.** Some releases have file names in an old encoding (an umlaut shows as `�`), and Sonarr or Radarr can't import them: they sit at "Downloaded - Importing". After 15 minutes ninjarr imports them itself under a cleaned name. Home's **Imports** card shows what's stuck and has **Fix now** to skip the wait.
-- **Episodes that stop early.** Some releases are damaged on usenet: parts are missing, so Emby skips, stops or jumps to the end. AIOStreams checks every part of a new release before Sonarr or Radarr takes it, and keeps checking the releases in your library again: new ones often, older ones once a month, with whatever is playing going first. It rebuilds missing parts from the release's recovery files where it can (each repair downloads the release once; `REPAIR_DAMAGED='no'` in ninjarr.env turns that off), and otherwise has Sonarr or Radarr blocklist it and get another copy. On top of that, ninjarr reads a little of every library file in the background. A file that ends early or has a gap there is then read once more, whole, through Emby's own player (one file at a time, only while nobody is watching): damage found there gets the release replaced, a file that plays through stays. A file the whole read can't settle waits on **Stats → Files** with Replace and Keep buttons. It also watches what AIOStreams serves while someone plays: a release with every part on usenet but a few KB of zeros in one of them is found that way and replaced on its own. **Stats → Files** shows what both checks did, and **Check now** there has every release checked again, right away. `sudo ./bootstrap.sh check-files --list` shows files that stop early without changing anything.
-- **Report a problem page for the people who watch** (off by default; Dojo → Settings → Report a problem). They sign in with their Emby login at port 1338 (or `https://help.<your domain>`), see what they played last, and report that it stops or hangs, has the wrong language, or is the wrong movie or episode. The host checks the file the same way as above: what AIOStreams logged while it played, a read around the spot where they stopped, the quick read, the whole file once if all of that looks fine, and Emby's own log of the play. A damaged copy or a missing language comes with a Replace button; otherwise they're told the file is fine and what likely went wrong on their side, and can still "Replace anyway". For an episode they choose what goes: only it, its whole season (one new season pack) or the whole series. No limits. A wrong movie or episode waits for you on **Stats → Files**, unless they replace it themselves. The page runs in its own container with no ninjarr settings or API keys.
+- **Every app has a memory ceiling.** One that runs away is stopped at its ceiling instead of freezing the VM, and Dojo tells you which. Raise one with e.g. `EMBY_MEM='8g'` in `ninjarr.env`.
+- **Old app versions are cleared once a day,** a week after no app uses them (so you can still go back).
 - **Sonarr and Radarr always ask for the login** in the browser, even at home.
 - **Coming from SABnzbd and a NAS?** There's nothing to carry over. Build fresh and re-add series in batches.
 - **Security:** Dojo has no Docker access and can't change ninjarr's files. It asks the host to run a fixed list of jobs, and the host checks every setting it hands over. `ninjarr.env` is read as plain settings, never run.

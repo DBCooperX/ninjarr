@@ -241,7 +241,7 @@ def quality_cap_check(env):
     """Emby converting only because a player asked for less than the file's bitrate. Emby's own limit
     is a setting here, so that one needs you. The player's quality setting isn't: it's in each
     player's Emby app, often on a TV or a guest's phone nobody can change, so that's only a note, and
-    a player dismissed under Stats → Watching → Playback leaves it out."""
+    a player dismissed under Watching → How it plays leaves it out."""
     c = history.capped(time.time() - 7 * 86400)
     if not c or c["capped_h"] < 1 or c["pct"] < 15:
         return []
@@ -268,7 +268,7 @@ def quality_cap_check(env):
                   f"the file has: {', '.join(names)}{f' and {more} more' if more > 0 else ''}. Only each player's own "
                   "Emby app can change that (set its quality to the highest), so there's nothing to fix on the server. "
                   "Can't change a player? Dismiss it under Players and it's left out.",
-                  {"go": "stats/playback", "label": "Players"})]
+                  {"go": "watching/playback", "label": "Players"})]
 
 
 def health_checks(env):
@@ -425,7 +425,7 @@ def health_checks(env):
     out.append(check("Server", "Disk", "ok" if pct < 90 and (full_in is None or full_in > 14) else "warn",
                      f"{pct}% full" + (f" ({gb(conv)} of that is Emby converting what's being watched; it clears by itself)" if conv >= 1024 else "")
                      + f", {du.free // 2**30} GB free" + (f" · {note}" if note else ""),
-                     {"go": "stats/system", "label": "Details"} if full_in is not None and full_in <= 14 else None))
+                     {"go": "server", "label": "Details"} if full_in is not None and full_in <= 14 else None))
     backups = list_backups(env)
     if not backups and backup_path(env) is None:
         # kept in a folder Dojo can't see (BACKUP_DIR elsewhere): the host notes each one it makes
@@ -449,5 +449,5 @@ def health_checks(env):
         detail = (f"last copy {when_ok}, {dr['count']} there" if good
                   else (dr["message"] or "no copy yet") + (f" · last good copy {when_ok}" if when_ok else ""))
         out.append(check("Server", "Google Drive", "ok" if good else "warn", detail,
-                         None if good else {"go": "system", "label": "Backups"}))
+                         None if good else {"go": "server", "label": "Backups"}))
     return out

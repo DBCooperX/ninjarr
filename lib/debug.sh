@@ -2,7 +2,7 @@
 # ninjarr — debug: everything every app says about one title, in one paste.
 #
 #   sudo ./bootstrap.sh debug "Firefly Wedding S01E10" [HOURS]
-#   or Dojo → System → Maintenance → "Look into one movie or episode" (job: debug Words.Joined HOURS)
+#   or Dojo → Server → Tools → "Look into one movie or episode" (job: debug Words.Joined HOURS)
 #
 # Looks through the last HOURS (default 24) for the title, written with spaces, dots, dashes or
 # underscores alike, case ignored:
@@ -12,7 +12,7 @@
 #   and ninjarr's own records (quick read, playback watcher, broken names, viewer reports, jobs).
 # Reads only; changes nothing. Keys, passwords, user names, the domain, mail addresses and public
 # IP addresses are blanked out, so the report is safe to paste. It's also kept in .ninjarr-debug.txt.
-# A viewer's report (lib/reports.sh) gets the same, for the last 72 hours: Dojo → Stats → Files →
+# A viewer's report (lib/reports.sh) gets the same, for the last 72 hours: Dojo → Library →
 # "Copy details" on that report. The viewer never sees it.
 
 DEBUG_LINES=40   # lines per source at most (the newest)
