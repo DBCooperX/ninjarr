@@ -8,8 +8,8 @@
 # ninjarr uses on its own (lib/cutcheck.sh):
 #
 #   stops or hangs   AIOStreams' log for zeros it served in that file (or the same break again and
-#                    again), a read around the spot where they stopped (Emby keeps the position), the
-#                    quick read (start, middle, end); if all of that looks fine, the whole file once
+#                    again), a read around the spot where they stopped (Emby keeps the position); if
+#                    all of that looks fine, the whole file once
 #                    through Emby's ffmpeg (a few minutes); and Emby's own log of that play
 #   wrong language   the file's audio tracks against ninjarr's preferred language
 #   wrong title      the file's length against Sonarr/Radarr's; always waits for you in Dojo
@@ -213,16 +213,7 @@ report_check() {
             add cant_read; [[ $verdict == damaged ]] || verdict=unknown
           fi
         fi
-        # 3 · the quick read: start, middle, end
-        if [[ $verdict != unknown ]]; then
-          local r=0; cut_probe "$tgt" || r=$?
-          case $r in
-            0) add quick_read_ok ;;
-            1) add quick_read_stops; verdict=damaged ;;
-            2) add cant_read; [[ $verdict == damaged ]] || verdict=unknown ;;
-          esac
-        fi
-        # 4 · nothing found so far: the whole file once (the page says it takes a few minutes)
+        # 3 · nothing found so far: the whole file once (the page says it takes a few minutes)
         if [[ $verdict == fine ]]; then
           report_write "$id" "$(jq --argjson f "$findings" '.findings = ($f + [{code: "full_read_running", detail: ""}])' <<<"$base")"
           local fr fstart; fstart=$(date +%s)
@@ -235,7 +226,7 @@ report_check() {
             fi
           fi
         fi
-        # 5 · Emby's log of the play: how it played, and whether ffmpeg ran out of video
+        # 4 · Emby's log of the play: how it played, and whether ffmpeg ran out of video
         el=$(report_emby_log "$path")
         [[ " $el " == *" converted "* ]] && add converted
         [[ " $el " == *" repackaged "* && " $el " != *" converted "* ]] && add repackaged

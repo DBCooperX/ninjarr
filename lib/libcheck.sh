@@ -7,7 +7,7 @@
 # once a month. A release with parts missing is handed back to Sonarr/Radarr, which blocklist it and
 # get another copy. This file reads what it did from AIOStreams' database for Dojo (every 5 minutes,
 # from host-status), and `check-library` (Dojo's "Check whole library") makes every release due
-# right away and has ninjarr's own quick read (lib/cutcheck.sh) look at every file again.
+# right away.
 #
 # A replaced release stays in AIOStreams' list on purpose: there it's marked damaged, which keeps
 # AIOStreams from offering it again in its own search results. But AIOStreams keeps checking it, and
@@ -101,13 +101,11 @@ libcheck_summary() {
       repairs: map(select(type == "object"))}' >"$out.tmp" 2>>"${LOG:-/dev/null}" && mv -f "$out.tmp" "$out"
 }
 
-# check-library — every release due for AIOStreams' full check and every file for ninjarr's quick read,
-# now (Dojo's "Check whole library")
+# check-library — every release due for AIOStreams' full check, now (Dojo's "Check whole library")
 check_library() {
   local db n
   mkdir -p "$ROOT/.state"
   date +%s >"$ROOT/.state/libcheck.asked"
-  ok "ninjarr's quick read looks at every file again, starting within 5 minutes (Dojo → Library → Checks running shows how far it got)"
   db=$(libcheck_db) || { warn "AIOStreams' database isn't there — is AIOStreams set up?"; return 0; }
   command -v sqlite3 >/dev/null || die "sqlite3 is missing — run ./bootstrap.sh once, it installs it"
   libcheck_since >/dev/null

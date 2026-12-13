@@ -108,9 +108,9 @@ def namefix_checks():
 
 def cutcheck_entries(days=7):
     """Episodes and movies the host found stopping early and had replaced (bootstrap.sh host-status,
-    lib/cutcheck.sh), newest first: {at, app, state (replaced | manual), title, file, by (read: the
-    quick read · playback: zeros AIOStreams served while someone watched · report: a viewer's report ·
-    fullread: the quick read's suspect, confirmed by reading the whole file)}."""
+    lib/cutcheck.sh), newest first: {at, app, state (replaced | manual), title, file, by (playback: broke
+    while someone watched, confirmed by reading the whole file · report: a viewer's report · you: your
+    Replace in Dojo · fullread / read: ninjarr's quick read, until 2.4.0)}."""
     out, since = [], time.time() - days * 86400
     try:
         lines = (STATE / "cutcheck.tsv").read_text(errors="replace").splitlines()
@@ -120,7 +120,7 @@ def cutcheck_entries(days=7):
         p = ln.split("\t")
         if len(p) in (5, 6) and p[0].isdigit() and int(p[0]) >= since and p[2] in ("replaced", "manual"):
             out.append({"at": int(p[0]), "app": p[1], "state": p[2], "title": release_title(p[3]), "file": p[4],
-                        "by": p[5] if len(p) == 6 and p[5] in ("playback", "report", "fullread") else "read"})
+                        "by": p[5] if len(p) == 6 and p[5] in ("playback", "report", "fullread", "you") else "read"})
     return sorted(out, key=lambda e: -e["at"])
 
 
@@ -184,24 +184,35 @@ def library_check():
 
 
 def cutcheck_checks():
-    """Shown only when something happened this week: a file that stops early left for a person, or the ones replaced."""
-    es = cutcheck_entries()
+    """Automatic replacing paused, a damaged copy left for a person, or the ones replaced this week."""
+    out = []
+    try:
+        paused = (STATE / "cutcheck.paused").read_text().strip()
+    except OSError:
+        paused = ""
+    if paused == "engine":
+        out.append(check("Streaming chain", "Damaged copies aren't replaced", "warn",
+                         "AIOStreams runs its usenet engine without ninjarr's fix for split archives inside encrypted ones, "
+                         "so good releases can break while playing. Until it runs with the fix, ninjarr replaces nothing by itself: "
+                         "files that break wait for you under Library. If ninjarr.env has ENGINE_FIX='no', remove that line; then Try again builds it.",
+                         {"job": "wire", "label": "Try again"}))
+    es = [e for e in cutcheck_entries() if e["by"] != "you"]
     left = [e for e in es if e["state"] == "manual"]
     if left:
         e = left[0]
         App = e["app"].capitalize()
         port = 8989 if e["app"] == "sonarr" else 7878
-        return [check("Streaming chain", "Files that stop early", "warn",
-                      f"{e['title']} stops playing after a few minutes because the copy on usenet is damaged. "
-                      f"ninjarr couldn't replace it for you: in {App}, open it, delete the file and search for another release.",
-                      {"open": port, "path": "/", "label": f"Open {App}"})]
+        out.append(check("Streaming chain", "Damaged copies", "warn",
+                         f"{e['title']} is damaged. ninjarr couldn't replace it for you: in {App}, open it, "
+                         f"delete the file and search for another release.",
+                         {"open": port, "path": "/", "label": f"Open {App}"}))
+        return out
     done = [e for e in es if e["state"] == "replaced"]
     if done:
         n = len(done)
-        return [check("Streaming chain", "Files that stop early", "ok",
-                      f"{'one damaged copy' if n == 1 else f'{n} damaged copies'} replaced this week "
-                      f"(they stopped playing after a few minutes), latest: {done[0]['title']}")]
-    return []
+        out.append(check("Streaming chain", "Damaged copies", "ok",
+                         f"{'one damaged copy' if n == 1 else f'{n} damaged copies'} replaced this week, latest: {done[0]['title']}"))
+    return out
 
 
 HEALTH_TTL = 20   # every open page and the push watcher share one result; a finished job clears it

@@ -109,16 +109,15 @@ Dojo has five pages. Each one starts with at most three numbers, then only what 
 
 ## It heals itself
 
-Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them in four ways and has Sonarr or Radarr fetch a working copy:
+Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them in three ways and has Sonarr or Radarr fetch a working copy:
 
 - **AIOStreams' full check** asks your usenet provider for every part of each release, before Sonarr or Radarr takes it and again later: new releases often, older ones once a month, whatever is playing first. Missing parts are rebuilt from the release's recovery files where possible (`REPAIR_DAMAGED='no'` turns that off).
-- **While someone plays,** ninjarr reads AIOStreams' log every 5 minutes. A release that keeps breaking at the same spot is replaced.
-- **The quick read** reads a little of every file in the background, the way Emby does. A file that looks wrong is then read **whole**, through Emby's own player, one file at a time and only while nobody watches. Damage gets the release replaced; a file that plays through stays. A file that can't be settled waits on Home with *Replace* and *Keep*.
+- **While someone plays,** ninjarr reads AIOStreams' log every 5 minutes. A file that broke there is then read **whole**, through Emby's own player, one file at a time and only while nobody watches. Only damage found in that read gets the release replaced (at most 10 a day); a file that plays through stays. A file that can't be settled waits on Home with *Replace* and *Keep*. Under Settings → Damaged copies you can have every one wait for you instead.
 - **The people who watch** can report a problem themselves (below).
 
 One kind of "damage" isn't damage at all. When an encrypted 7z holds a split RAR (common for German 2160p releases), AIOStreams' usenet engine (up to at least v1.2.10) reads the first RAR part again after every join, so the film breaks every few hundred MB. Until AIOStreams fixes it, ninjarr builds AIOStreams with a corrected engine (`engine-fix/`, a few minutes once per AIOStreams version) and goes back to AIOStreams' own image as soon as a release no longer has the bug. The fixed engine imports each release it had saved once more, so files already in the library are fixed too. `ENGINE_FIX='no'` turns that off.
 
-Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away.
+Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away. Releases marked damaged stay on Sonarr's or Radarr's blocklist; Library → *Releases turned down* lists them, with *Allow again* for one that was fine after all.
 
 Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
 
@@ -210,7 +209,6 @@ To restore a copy by hand, download it from the `ninjarr-backups` folder and run
 ./bootstrap.sh backup       # back up now
 ./bootstrap.sh restore F    # restore a backup (a path, or a name from the backup folder)
 ./bootstrap.sh drive-setup  # copy every backup, encrypted, to Google Drive
-./bootstrap.sh check-files --list   # files that stop early, without changing anything
 ./bootstrap.sh try-version sonarr 4.0.20.3014-ls329   # try a newer app, roll back if it fails
 ./bootstrap.sh revert-version sonarr                  # undo the try
 ./bootstrap.sh import F     # bring over an existing stack (below)

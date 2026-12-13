@@ -21,7 +21,7 @@ import ssl
 import threading
 import time
 import warnings
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -603,6 +603,7 @@ def settings_view(env):
         "sites": [{"host": x.get("host", ""), "target": x.get("target", ""), "home_only": x.get("home_only") is True}
                   for x in proxy_sites(env)],
         "reports": env.get("REPORTS", "no") == "yes",
+        "auto_replace": env.get("AUTO_REPLACE", "yes") != "no",
     }
 
 
@@ -700,6 +701,8 @@ def build_updates(b, env):
         u["AUTO_REBOOT"] = "yes" if b.get("auto_reboot") else "no"
     if "reports" in b:
         u["REPORTS"] = "yes" if b.get("reports") else "no"
+    if "auto_replace" in b:
+        u["AUTO_REPLACE"] = "yes" if b.get("auto_replace") else "no"
     u["ACME_EMAIL"] = (b.get("acme_email") or "").strip() if domain else ""
     if domain and "@" not in u["ACME_EMAIL"]:
         raise ValueError("with a domain, an e-mail for Let's Encrypt is needed")
@@ -778,28 +781,28 @@ def api_system():
 
 @app.get("/api/filecheck")
 def api_filecheck():
-    """Stats → Files: the host's check for files that stop early (lib/cutcheck.sh)."""
-    try:
-        summary = json.loads((STATE / "cutcheck.json").read_text())
-    except (OSError, ValueError):
-        summary = None
-    waiting = []
-    for r in (ln.split("\t", 1) for ln in _state_lines("cutcheck.suspect")):
-        if len(r) == 2 and r[0].isdigit():
-            waiting.append({"since": int(r[0]), "file": r[1].rsplit("/", 1)[-1]})
+    """Library: files that broke while playing and their full reads (lib/cutcheck.sh), every damaged
+    copy in 30 days, viewers' reports and AIOStreams' own check."""
     # the full read of each (lib/cutcheck.sh verify_files): none yet = queued · reading · unclear · damaged
     verify = {}
     for r in (ln.split("\t") for ln in _state_lines("cutcheck.verify")):
         if len(r) >= 3 and r[1] in ("reading", "unclear", "damaged") and r[2].isdigit():
             verify[r[0]] = {"state": r[1], "since": int(r[2])}
-    review = []   # stopped early on two looks: read in full next, or waits for Replace or Keep
+    def title_of(parts):
+        """'Show S01E02' for an episode (folder + the episode in its file name), the folder for a movie."""
+        t = parts[1] if len(parts) > 2 else parts[-1]
+        m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})", parts[-1]) if parts[0] == "tv" else None
+        return f"{t} S{int(m[1]):02d}E{int(m[2]):02d}" if m else t
+
+    review = []   # broke while playing: read in full next, or waits for Replace or Keep
     for r in (ln.split("\t") for ln in _state_lines("cutcheck.review")):
-        if len(r) == 4 and r[0].isdigit() and re.fullmatch(r"[0-9a-f]{12}", r[1]):
+        if len(r) >= 4 and r[0].isdigit() and re.fullmatch(r"[0-9a-f]{12}", r[1]):
             parts = r[2].split("/library/", 1)[-1].split("/")
             v = verify.get(r[1], {})
             review.append({"at": int(r[0]), "id": r[1], "file": parts[-1],
                            "app": "radarr" if parts[0] == "movies" else "sonarr",
-                           "title": parts[1] if len(parts) > 2 else parts[-1],
+                           "title": title_of(parts),
+                           "why": r[4] if len(r) > 4 and r[4] in ("zeros", "breaks") else "other",
                            "check": v.get("state", "queued"), "check_at": v.get("since", 0)})
     verified = []   # whole-file reads in 30 days and what came of them
     cutoff = time.time() - 30 * 86400
@@ -807,23 +810,64 @@ def api_filecheck():
         if len(r) == 4 and r[0].isdigit() and int(r[0]) >= cutoff and r[1] in ("fine", "replaced", "manual", "damaged", "unclear"):
             parts = r[2].split("/library/", 1)[-1].split("/")
             verified.append({"at": int(r[0]), "result": r[1], "file": parts[-1],
-                             "title": parts[1] if len(parts) > 2 else parts[-1],
+                             "title": title_of(parts),
                              "seconds": int(r[3]) if r[3].isdigit() else 0})
-    days = {}
-    for r in (ln.split("\t") for ln in _state_lines("cutcheck.days")):
-        if len(r) == 3 and r[1].isdigit() and r[2].isdigit():
-            days[r[0]] = (int(r[1]), int(r[2]))
-    today = date.today()
-    span = [today - timedelta(days=i) for i in range(29, -1, -1)]
-    return jsonify(summary=summary, waiting=sorted(waiting, key=lambda w: w["since"]),
-                   review=sorted(review, key=lambda w: -w["at"]),
+    env = env_read()
+    return jsonify(review=sorted(review, key=lambda w: -w["at"]),
                    verified=sorted(verified, key=lambda w: -w["at"]),
-                   reports=viewer_reports(30), reports_on=env_read().get("REPORTS", "no") == "yes",
+                   paused=replace_paused(), auto=env.get("AUTO_REPLACE", "yes") != "no",
+                   reports=viewer_reports(30), reports_on=env.get("REPORTS", "no") == "yes",
                    aio=library_check(),
-                   events=cutcheck_entries(30),
-                   labels=[f"{d.day} {d.strftime('%b')}" for d in span],
-                   checked=[days.get(d.isoformat(), (0, 0))[0] for d in span],
-                   stopped=[days.get(d.isoformat(), (0, 0))[1] for d in span])
+                   events=cutcheck_entries(30))
+
+
+def replace_paused():
+    """Why the host replaces nothing on its own now (lib/cutcheck.sh cut_paused): off · engine · None."""
+    p = (_state_lines("cutcheck.paused") or [""])[0].strip()
+    return p if p in ("off", "engine") else None
+
+
+# Releases marked failed by hand (ninjarr's Replace does the same: lib/cutcheck.sh cut_replace), as
+# Sonarr and Radarr keep them on their blocklist. Until ninjarr 2.3.0 a fault in AIOStreams' engine
+# made some good releases break, so some of these were fine: "Allow again" takes one off the list.
+BLOCK_MANUAL = "Manually marked as failed"
+
+
+def blocklisted(env):
+    out = []
+    for app_name in ("sonarr", "radarr"):
+        d = get_json(app_name, "/api/v3/blocklist?page=1&pageSize=1000&sortKey=date&sortDirection=descending", env, {}) or {}
+        recs = d.get("records") if isinstance(d, dict) else None
+        for r in recs if isinstance(recs, list) else []:
+            if not isinstance(r, dict) or r.get("message") != BLOCK_MANUAL or not isinstance(r.get("id"), int):
+                continue
+            try:
+                at = int(datetime.fromisoformat(str(r.get("date", "")).replace("Z", "+00:00")).timestamp())
+            except ValueError:
+                at = 0
+            out.append({"app": app_name, "id": r["id"], "name": str(r.get("sourceTitle") or "")[:300], "at": at})
+    return sorted(out, key=lambda r: -r["at"])
+
+
+@app.get("/api/blocklisted")
+def api_blocklisted():
+    return jsonify(items=blocklisted(env_read()))
+
+
+@app.post("/api/blocklisted/<app_name>/<int:bid>/allow")
+def api_blocklisted_allow(app_name, bid):
+    if app_name not in ("sonarr", "radarr"):
+        abort(404)
+    env = env_read()
+    if not any(r["app"] == app_name and r["id"] == bid for r in blocklisted(env)):
+        return jsonify(ok=False, message="It isn't on the list any more."), 404
+    try:
+        r = call(app_name, f"/api/v3/blocklist/{bid}", env, "DELETE")
+    except requests.RequestException:
+        return jsonify(ok=False, message=f"{app_name.capitalize()} isn't answering."), 502
+    if not r.ok:
+        return jsonify(ok=False, message=f"{app_name.capitalize()} said no ({r.status_code})."), 502
+    return jsonify(ok=True, message=f"{app_name.capitalize()} may take that release again.")
 
 
 @app.get("/api/reports/<rid>/details")
@@ -2296,7 +2340,7 @@ def watch_for_push():
                 elif last is None:
                     PUSH.mark("namefix", 0)
             if n % 5 == 0 and _notifier[0].wanted("broken"):
-                # a file that stopped early, replaced by the host or left to you
+                # a damaged copy, replaced by the host or left to you
                 es = cutcheck_entries(1)
                 last = PUSH.seen("cutcheck", None)
                 fresh = [e for e in es if last is not None and e["at"] > last]
@@ -2306,13 +2350,13 @@ def watch_for_push():
                         notify("broken", "A viewer had a copy replaced",
                                f"{e['title']}: they reported it and the check confirmed it. {e['app'].capitalize()} is getting another copy.",
                                "/#library", tag="cutcheck")
-                    elif e["state"] == "replaced":
+                    elif e["state"] == "replaced" and e["by"] != "you":
                         notify("broken", "Replaced a damaged copy",
-                               f"{e['title']} stopped playing after a few minutes. {e['app'].capitalize()} is getting another copy.",
-                               "/#home", tag="cutcheck")
-                    else:
-                        notify("broken", "A file needs you", f"{e['title']} stops playing early. Home has what to do.",
-                               "/#home", tag="cutcheck")
+                               f"{e['title']} broke while playing, and again when read from start to end. {e['app'].capitalize()} is getting another copy.",
+                               "/#library", tag="cutcheck")
+                    elif e["state"] == "manual":
+                        notify("broken", "A file needs you", f"{e['title']} is damaged. Library has what to do.",
+                               "/#library", tag="cutcheck")
                 if es and (last is None or es[0]["at"] > last):
                     PUSH.mark("cutcheck", es[0]["at"])
                 elif last is None:

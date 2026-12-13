@@ -30,7 +30,7 @@ job_command() { # job_command LINE — prints the bootstrap.sh arguments for an 
       # one of ninjarr's backups on Google Drive, by name
       [[ -z "${arg2:-}" && "${arg:-}" =~ $DRIVE_NAME_RE ]] && echo "restore-drive $arg" ;;
     replace-file|keep-file)
-      # a file the quick read suspects, by its short id from .state/cutcheck.review
+      # a file that broke while playing, by its short id from .state/cutcheck.review
       [[ -z "${arg2:-}" && "${arg:-}" =~ ^[0-9a-f]{12}$ ]] && echo "$cmd $arg" ;;
     report-replace|report-dismiss)
       # a viewer's problem report that waits for you, by its id (.state/reports/out/<id>.json)

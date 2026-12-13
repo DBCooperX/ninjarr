@@ -12,7 +12,7 @@
 #   the library file (link, where it plays from, size), Sonarr's and Radarr's queue (with the reason
 #   an import waits) and history, the logs of AIOStreams, Sonarr, Radarr, Prowlarr and Bazarr (no
 #   stack-trace lines), Emby's server log and which ffmpeg logs name it (converted or repackaged),
-#   and ninjarr's own records (quick read, playback watcher, broken names, viewer reports, jobs).
+#   and ninjarr's own records (playback watcher, full reads, broken names, viewer reports, jobs).
 # Reads only; changes nothing. Keys, passwords, user names, the domain, mail addresses and public
 # IP addresses are blanked out, so the report is safe to paste. It's also kept in .ninjarr-debug.txt.
 # A viewer's report (lib/reports.sh) gets the same, for the last 72 hours: Dojo → Library →
@@ -248,7 +248,7 @@ debug_collect() {
         done | sort | dbg_show
 
     dbg_head "ninjarr's own records"
-    for f in "$ROOT"/.state/cutcheck.{tsv,review,suspect,holes,checked} "$ROOT"/.state/namefix.{tsv,pending} \
+    for f in "$ROOT"/.state/cutcheck.{tsv,review,verified,checked} "$ROOT"/.state/namefix.{tsv,pending} \
              "$ROOT"/.state/libcheck.json "$ROOT/.ninjarr-jobs.log" "$ROOT/.ninjarr-reports.log"; do
       [[ -f "$f" ]] || continue
       grep -iE -- "$pat" "$f" 2>/dev/null | tail -n 8 | while IFS= read -r c; do

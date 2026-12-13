@@ -413,10 +413,12 @@ async function collectTodos() {
       out.push({ page: "library", tag: "Library", title: `Is ${esc(r.title)} the right ${/S\d\dE\d\d/.test(r.title) ? "episode" : "movie"}?`,
         detail: `${esc(r.name)} says it's the wrong one${r.note ? `: “${esc(r.note)}”` : ""}. Only a person can tell: play a minute of it.`,
         actions: `<button class="btn primary" data-qjob="report-replace ${esc(r.id)}" title="Blocklist this release and fetch another">Replace</button> <button class="btn" data-qjob="report-dismiss ${esc(r.id)}" title="It's the right one: leave it">Keep</button>` });
+    const held = fc.paused === "off" ? "you asked to decide yourself (Settings → Damaged copies)"
+      : fc.paused === "engine" ? "AIOStreams runs without ninjarr's engine fix, so the release may be fine" : "today's automatic replacements are used up";
     for (const r of (fc.review || []).filter(r => r.check === "unclear" || r.check === "damaged"))
-      out.push({ page: "library", tag: "Library", title: `${esc(r.title)} may be damaged`,
-        detail: r.check === "damaged" ? "It broke when read from start to end, but today's automatic replacements are used up. Replace fetches another copy now."
-          : "It stopped early twice, and reading the whole file couldn't finish (Emby busy or away). Replace fetches another copy; Keep leaves it.",
+      out.push({ page: "library", tag: "Library", title: `${esc(r.title)} ${r.check === "damaged" ? "is damaged" : "may be damaged"}`,
+        detail: r.check === "damaged" ? `It broke while playing and again when read from start to end. It isn't replaced by itself because ${held}. Replace fetches another copy now.`
+          : "It broke while playing, and reading the whole file couldn't finish (Emby busy or away). Replace fetches another copy; Keep leaves it.",
         actions: `<button class="btn primary" data-qjob="replace-file ${esc(r.id)}" title="Blocklist this release in ${App(r.app)} and fetch another">Replace</button> <button class="btn" data-qjob="keep-file ${esc(r.id)}" title="It plays fine: leave it, read again in 30 days">Keep</button>` });
     const seen = new Set();
     for (const e of (fc.events || []).filter(e => e.state === "manual")) {
@@ -432,7 +434,7 @@ async function collectTodos() {
   }
   for (const c of (h && h.checks) || []) {
     if (c.status !== "fail" && c.status !== "warn") continue;
-    if (c.label === "Files that stop early") continue;                 // the Library items above say it, with their buttons
+    if (c.label === "Damaged copies") continue;                 // the Library items above say it, with their buttons
     if (c.label === "Broken file names" && stuck.length) continue;
     const page = TODO_PAGE[c.group] || "home";
     out.push({ page, tag: page === "server" ? "Server" : "Apps", tone: c.status, title: esc(c.label), detail: esc(c.detail || ""), actions: fixButton(c.fix) });
@@ -492,11 +494,10 @@ function showHelp(key) {
   d.showModal();
 }
 const HELP = {
-  checks: ["How damaged copies are found", `<p>Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them in four ways and has Sonarr or Radarr fetch a working copy, so you don't have to.</p>
+  checks: ["How damaged copies are found", `<p>Some copies on usenet are damaged: they skip, stop early or jump to the end. ninjarr finds them in three ways and has Sonarr or Radarr fetch a working copy, so you don't have to.</p>
     <h4>Full check, by AIOStreams</h4><p>Asks your usenet providers for every part of each release. Finds damage anywhere in a release, even in parts nobody has watched yet. New releases are checked often, ones older than a month once a month.</p>
-    <h4>While playing, by ninjarr</h4><p>Some releases have every part on usenet, yet one part holds zeros, or pieces that don't fit together, so the video keeps breaking at the same spot. ninjarr reads AIOStreams' log every 5 minutes, finds the file it was serving and replaces it.</p>
-    <h4>Quick read, by ninjarr</h4><p>Reads a little at the start, middle and end of every file, the way Emby does, and finds files that stop early. A quick read can be wrong, so it changes nothing on its own: a file that does it twice gets the full read.</p>
-    <h4>Full read, by ninjarr</h4><p>Reads the whole file through Emby's own player, one file at a time and only while nobody watches. If the video breaks, the release is replaced (at most 10 a day). If it plays through, it stays. If it can't finish, it waits for you under Needs you.</p>
+    <h4>While playing, by ninjarr</h4><p>Some releases have every part on usenet, yet one part holds zeros, or pieces that don't fit together, so the video breaks at the same spot. ninjarr reads AIOStreams' log every 5 minutes and finds the file it was serving.</p>
+    <h4>Then a full read</h4><p>A break while playing can be a one-off, so ninjarr then reads that whole file through Emby's own player, one file at a time and only while nobody watches. Only if the video breaks there too is the release replaced (at most 10 a day). If it plays through, it stays. If it can't finish, it waits for you under Needs you.</p>
     <h4>Reports from viewers</h4><p>The people who watch can report a title on the Report a problem page (Settings → Report a problem). ninjarr checks the file and replaces it when it's damaged; a wrong movie or episode waits for you.</p>`],
 };
 const helpBtn = key => `<button type="button" class="help" data-help="${key}" aria-label="How this works">?</button>`;
@@ -518,7 +519,7 @@ async function pageHome() {
       : `<div class="status"><span class="todomark ${fails.length ? "fail" : ""}" aria-hidden="true">${todo.length}</span><div><p class="big">${todo.length === 1 ? "1 thing needs you" : `${todo.length} things need you`}</p>
           <p class="sub">${fails.length ? "Something is broken: it's at the top." : "Everything else works."}${now.length ? "" : " Nobody is watching right now."}</p></div></div>`;
     // this week: what was watched, what ninjarr fixed by itself, what arrived
-    const fixed = T.fc ? (T.fc.events || []).filter(e => e.state === "replaced" && Date.now() / 1000 - e.at < 7 * 86400).length
+    const fixed = T.fc ? (T.fc.events || []).filter(e => e.state === "replaced" && e.by !== "you" && Date.now() / 1000 - e.at < 7 * 86400).length
       + ((T.fc.aio && T.fc.aio.repairs) || []).filter(r => r.state === "done" && Date.now() / 1000 - (r.at || 0) < 7 * 86400).length : null;
     const arrived = st && st.flow ? st.flow.imports : null;
     const recap = `<div class="recap">
@@ -616,17 +617,17 @@ async function pageLibrary() {
   S.win = pref("period.library", "7d");
   if (!["24h", "7d", "30d"].includes(S.win)) S.win = "7d";
   const win = S.win;
-  $("#pact").innerHTML = `<button class="btn" data-job="check-library" title="The full check and the quick read start over on every file, within 5 minutes. Takes a few hours; what's playing goes first.">Check whole library</button>`;
+  $("#pact").innerHTML = `<button class="btn" data-job="check-library" title="AIOStreams' full check starts over on every release, within 5 minutes. Takes a few hours; what's playing goes first.">Check whole library</button>`;
   $("#pact [data-job]").onclick = () => runJob("check-library");
   const head = () => `<div class="subnav end">${periodSeg(["24h", "7d", "30d"])}</div>`;
   const bindHead = () => el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { setPref("period.library", b.dataset.w); pageLibrary(); });
   S.timers.forEach(clearInterval); S.timers = [];
   el.innerHTML = head() + `<div class="sk-stack">${sk(80)}${sk(24, "24%")}${sk(220)}</div>`; bindHead();
   const load = async () => {
-    const [T, d] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`).catch(() => null)]);
+    const [T, d, bl] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`).catch(() => null), api("/api/blocklisted").catch(() => null)]);
     if (S.page !== "library") return;
-    const html = libraryPage(d, T, win);
-    stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el); bindActions(el, load); bindCharts(el);
+    const html = libraryPage(d, T, win, bl && bl.items);
+    stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el); bindActions(el, load); bindCharts(el); bindAllow(el, load);
     el.querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { S.lf = b.dataset.lf; load(); });
     const more = $("#ledmore", el); if (more) more.onclick = () => { S.ledAll = true; load(); };
   };
@@ -642,11 +643,11 @@ function fixedRows(fc) {
       what: r.state === "done" ? `<span class="tag2 ok">Replaced</span>` : r.state === "failed" ? `<span class="tag2 meh">Couldn't be replaced</span>` : `<span class="tag2">Finding another copy</span>`,
       stuck: r.state === "failed" });
   for (const e of fc.events || []) {
-    const by = { playback: "Playback", report: "Viewer report", fullread: "Quick read, then full read" }[e.by] || "Quick read";
+    const by = { playback: "Playback", report: "Viewer report", fullread: "Quick read, then full read", you: "You" }[e.by] || "Quick read";
     const r = rows.find(x => x.by === by && x.name === e.title && x.kind === e.state && Math.abs(x.at - e.at) < day);
     if (r) { r.files.push(e.file); continue; }
     rows.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by,
-      why: { playback: "Broke while playing", report: "Checked and confirmed", fullread: "Broke when read from start to end" }[e.by] || "Stopped early",
+      why: { playback: "Broke while playing", report: "Checked and confirmed", fullread: "Broke when read from start to end", you: "Replaced from Needs you" }[e.by] || "Stopped early",
       what: e.state === "replaced" ? `<span class="tag2 ok">Replaced</span>` : `<span class="tag2 meh" title="${App(e.app)} has no record of grabbing it; pick another release there with Interactive Search">Pick another in ${App(e.app)}</span>`,
       stuck: e.state !== "replaced" });
   }
@@ -665,7 +666,7 @@ function reportResult(r) {
     || plain({ damaged: "Damaged, kept", fine: "File is fine, kept", language_missing: "No language, kept", language_none: "No copy with the language yet, kept", language_ok: "Language is there", unknown: "Couldn't tell" }[r.verdict] || "–");
 }
 
-function libraryPage(d, T, win) {
+function libraryPage(d, T, win, blocked) {
   if (!d || !d.flow) return `<div class="empty"><h3>Couldn't collect the numbers</h3><p>One of the apps isn't answering. Home shows which.</p></div>`;
   const f = d.flow, L = d.library, H = d.healing, fc = T.fc;
   const span = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[win];
@@ -708,7 +709,7 @@ function libraryPage(d, T, win) {
           <td class="muted">${r.why}</td><td class="muted">${r.by}</td><td>${r.what}${r.details ? ` <button class="btn plain small" data-details="${esc(r.details)}" title="Every app's logs on this title, keys and addresses blanked out: paste it into a bug report or a chat">Copy details</button>` : ""}</td></tr>`).join("")}
         </tbody></table></div>${shown.length > cut.length ? `<p class="note"><button class="linkbtn" id="ledmore">Show all ${shown.length}</button></p>` : ""}`
         : `<p class="lead-s">${lf === "all" ? "No damaged copies in the last 30 days." : "Nothing here in the last 30 days."}</p>`}
-      <p class="note">Every way a bad copy is found, in one list: AIOStreams' check, ninjarr's quick and full reads, playback, and reports from viewers. Last 30 days.${fc.reports_on ? "" : " The viewers' Report a problem page is off (Settings → Report a problem)."}</p>`;
+      <p class="note">Every way a bad copy is found, in one list: AIOStreams' check, playback (confirmed by a full read), and reports from viewers. Last 30 days.${fc.reports_on ? "" : " The viewers' Report a problem page is off (Settings → Report a problem)."}</p>`;
   }
 
   // 4 · details, folded
@@ -732,25 +733,26 @@ function libraryPage(d, T, win) {
     ${d.indexers.length ? indexersFold(d, pctTxt) : ""}
     ${healing}
     ${fc ? checksFold(fc, P, broken) : ""}
+    ${blockFold(blocked)}
     </div>${ltNote}`;
 }
 
-// the checks at work: AIOStreams' full check, the quick read, the full read, and files AIOStreams found damaged
+// the checks at work: AIOStreams' full check, the full reads, and files AIOStreams found damaged
 function checksFold(d, P, broken) {
-  const a = d.aio, m = d.summary, day = 86400, now = Date.now() / 1000;
+  const a = d.aio, day = 86400;
   const review = d.review || [], verified = d.verified || [];
   const pending = review.filter(r => r.check !== "unclear" && r.check !== "damaged");
   const relPct = a && a.releases ? Math.round(100 * Math.min(a.checked, a.releases) / a.releases) : null;
-  const lib = m ? m.library : 0, read = m ? Math.min(m.checked, lib) : 0, filePct = m ? (lib ? Math.round(100 * read / lib) : 100) : null;
   const sweep = a && a.asked && a.at - a.asked < 14 * day;
   const rate = sweep && a.swept && a.at > a.asked ? a.swept / ((a.at - a.asked) / 3600) : 0;
   const eta = rate && a.swept < a.releases ? Math.max(1, Math.round((a.releases - a.swept) / rate)) : 0;
-  const brake = m && m.brake_at && now - m.brake_at < day;
   const RESULT = { fine: "Played through: kept", replaced: "Broke: replaced", manual: `<span class="meh">Broke: pick another in Sonarr or Radarr</span>`,
     damaged: `<span class="meh">Broke: waits for you</span>`, unclear: `<span class="meh">Couldn't read to the end</span>` };
+  const WHY = { zeros: "served zeros", breaks: "kept breaking at one spot", other: "broke" };
   const vn = k => verified.filter(v => v.result === k).length;
-  const sum = [a && `AIOStreams checked ${plural(a.last_night, "release")} in 24 hours`, filePct != null && `quick read ${filePct}% through`,
-    pending.length ? `${plural(pending.length, "file")} waiting for a full read` : "nothing waiting for a full read"].filter(Boolean).join(" · ");
+  const sum = [a && `AIOStreams checked ${plural(a.last_night, "release")} in 24 hours`,
+    pending.length ? `${plural(pending.length, "file")} waiting for a full read` : "nothing waiting for a full read",
+    d.paused === "off" ? "replacing: you decide" : d.paused === "engine" ? `<span class="meh">replacing paused</span>` : ""].filter(Boolean).join(" · ");
   return fold("lib.checks", "Checks running", sum, `
     ${broken ? `<div class="task"><div><h3>${plural(broken, "file")} with parts missing or gone from usenet</h3><p>${P.items.map(x => `<span class="${x.dead ? "bad" : "meh"}">${src(x.link, esc(x.title))}</span>`).join(" · ")}${P.more ? ` <span class="meta">and ${P.more} more</span>` : ""}<br>AIOStreams has them replaced by itself; Replace does it now.</p></div>
       <div class="actions"><button class="btn" data-libs="sonarr/replace-broken radarr/replace-broken" data-confirm="replace">Replace ${broken}</button></div></div>` : ""}
@@ -761,25 +763,35 @@ function checksFold(d, P, broken) {
       ${a.degraded ? `<span>${plural(a.degraded, "release")} with a few parts missing still to be replaced: ${a.degraded === 1 ? "it plays" : "they play"}, skipping a few seconds</span>` : ""}
       ${a.parked ? `<span>${plural(a.parked, "replaced release")} no longer checked (kept in AIOStreams, marked damaged, so not offered again)</span>` : ""}
     </div>` : `<p class="lead-s">No numbers yet; they show up within 5 minutes.</p>`}
-    <h3 class="sub">Quick read, by ninjarr</h3>
-    ${m ? `<div class="wfacts">
-      <span><b>${filePct}%</b> of ${plural(lib, "file")} read in 30 days</span>
-      <span>Last run ${esc(when(m.at))}: ${m.pass.files ? `${plural(m.pass.files, "file")} in ${m.pass.seconds} s${m.pass.stopped ? `, ${m.pass.stopped} stopped early` : ""}` : "nothing due"}</span>
-      ${m.waiting ? `<span>${plural(m.waiting, "file")} stopped early once and ${m.waiting === 1 ? "is" : "are"} read again in 10 minutes</span>` : ""}
-      ${m.unreadable ? `<span>${plural(m.unreadable, "file")} couldn't be read last time; tried again in a day</span>` : ""}
-      ${brake ? `<span class="meh">On ${esc(when(m.brake_at))} files from many releases stopped early at once. That looked like AIOStreams trouble, not damaged copies, so none were listed</span>` : ""}
-    </div>
-    <div class="wgrid">
-      <div><div class="panel wchart">${colChart({ labels: d.labels, height: 120, every: 5, series: [{ name: "Read", color: "var(--s1)", values: d.checked }] })}<p class="cap">Files read each day.</p></div></div>
-      <div><div class="panel wchart">${colChart({ labels: d.labels, height: 120, every: 5, series: [{ name: "Stopped early", color: "var(--s2)", values: d.stopped }] })}<p class="cap">Files that stopped early on their first read each day.</p></div></div>
-    </div>` : `<p class="lead-s">The first files are read within 5 minutes of an update.</p>`}
-    <h3 class="sub">Full read, by ninjarr</h3>
+    <h3 class="sub">Broke while playing, then a full read, by ninjarr</h3>
     <div class="wfacts">
-      ${pending.length ? pending.map(r => `<span>${esc(r.title)}: ${r.check === "reading" ? `being read now (since ${esc(when(r.check_at))})` : "waits its turn (starts when nobody is watching)"}</span>`).join("") : `<span>Nothing waiting to be read.</span>`}
-      ${verified.length ? `<span>In 30 days: ${plural(verified.length, "file")} read in full, ${vn("fine")} played through and stayed, ${vn("replaced") + vn("manual")} broke</span>` : ""}
+      ${pending.length ? pending.map(r => `<span>${esc(r.title)} ${WHY[r.why] || WHY.other}: ${r.check === "reading" ? `being read now (since ${esc(when(r.check_at))})` : "waits its turn (starts when nobody is watching)"}</span>`).join("") : `<span>Nothing waiting to be read.</span>`}
+      ${verified.length ? `<span>In 30 days: ${plural(verified.length, "file")} read in full, ${vn("fine")} played through and stayed, ${vn("replaced") + vn("manual") + vn("damaged")} broke</span>` : ""}
+      ${d.paused === "off" ? `<span>Damage found is not replaced by itself: it waits for you (Settings → Damaged copies).</span>`
+        : d.paused === "engine" ? `<span class="meh">Damage found is not replaced by itself while AIOStreams runs without ninjarr's engine fix.</span>` : ""}
     </div>
     ${verified.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>File</th><th>Result</th><th>Took</th></tr></thead><tbody>
       ${verified.map(v => `<tr><td class="muted">${esc(when(v.at))}</td><td title="${esc(v.file)}">${esc(v.title)}<div class="muted small">${esc(v.file)}</div></td><td>${RESULT[v.result]}</td><td class="muted">${v.seconds >= 60 ? `${Math.round(v.seconds / 60)} min` : `${v.seconds} s`}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
+}
+
+// releases marked failed by hand or by ninjarr's Replace, still on Sonarr's or Radarr's blocklist
+function blockFold(items) {
+  if (!items || !items.length) return "";
+  const App = x => x === "radarr" ? "Radarr" : "Sonarr";
+  return fold("lib.blocked", "Releases turned down", `${plural(items.length, "release")} marked damaged and kept from being taken again`, `
+    <p class="lead-s">Releases marked as failed, by ninjarr or by hand. Sonarr and Radarr never take them again. Until ninjarr 2.3.0, a fault in AIOStreams' engine made some good releases break at every join (often German 2160p ones packed in an encrypted 7z), so some of these may be fine. Allow again lets Sonarr or Radarr take one again; it doesn't download anything now.</p>
+    <div class="panel"><ul class="list">
+      ${items.map(r => `<li><span style="min-width:0;overflow-wrap:anywhere">${esc(r.name)}<div class="small muted">${App(r.app)} · turned down ${r.at ? esc(when(r.at)) : "–"}</div></span>
+        <button class="btn small" data-allow="${esc(r.app)}/${r.id}" title="Take it off ${App(r.app)}'s blocklist">Allow again</button></li>`).join("")}
+    </ul></div>`);
+}
+function bindAllow(el, reload) {
+  el.querySelectorAll("[data-allow]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    const r = await api(`/api/blocklisted/${b.dataset.allow}/allow`, { method: "POST" }).catch(() => ({ ok: false }));
+    toast(r.message || (r.ok ? "Done." : "That didn't work."), r.ok ? "ok" : "fail");
+    if (r.ok) reload(); else b.disabled = false;
+  });
 }
 
 // ───────────────────────── Watching: who watched what, and does it play well?
@@ -1553,6 +1565,10 @@ function settingsForm(s) {
       more: "They sign in with their Emby login. ninjarr checks the file, and they can have a copy replaced themselves, with no limit: an episode, its whole season or the whole series, and also when the check found nothing (“Replace anyway”). A wrong movie or episode can wait for you under Stats → Files. Every report and replacement shows there.",
       body: `<label class="check"><input type="checkbox" name="reports" ${s.reports ? "checked" : ""}><span>Turn on the Report a problem page</span></label>
       <p class="small muted" style="margin:-6px 0 14px">On your home network at port 1338${s.domain ? `, and from anywhere at <b>help.${esc(s.domain)}</b> (point that name at your home like emby.)` : `; with a domain under Away from home, also from anywhere at help.<i>domain</i>`}. Share that address with the people who watch.</p>` },
+    damaged: { title: "Damaged copies", lead: "When a file breaks while someone plays it, ninjarr reads it once from start to end. If it breaks there too, Sonarr or Radarr fetch another copy by themselves.",
+      more: "At most 10 a day. Viewers' reports and the Replace buttons are never limited. A file that plays through in the full read stays.",
+      body: `<label class="check"><input type="checkbox" name="auto_replace" ${s.auto_replace ? "checked" : ""}><span>Replace damaged copies by themselves</span></label>
+      <p class="small muted" style="margin:-6px 0 14px">Off: each damaged copy waits for you under Needs you, with Replace and Keep.</p>` },
     updates: { title: "Security updates", lead: "The server's operating system (Debian) installs security fixes by itself every night.",
       more: "Only security fixes, from Debian. Docker is left out: it updates together with ninjarr, because updating it restarts every container. Some fixes (the Linux kernel) only take effect after a restart.",
       body: `<label class="check"><input type="checkbox" name="auto_reboot" ${s.auto_reboot ? "checked" : ""}><span>Restart the server at about 04:45 when an update needs it</span></label>
@@ -1661,7 +1677,7 @@ function collect(root) {
     iptv_epg_url: v("iptv_epg_url"), iptv_max_streams: v("iptv_max_streams"),
     discord_webhook: v("discord_webhook"), domain: v("domain"), acme_email: v("acme_email"), dojo_https: v("dojo_https"),
     backup_schedule: on === undefined ? undefined : on ? "daily" : "off", backup_keep: v("backup_keep"),
-    auto_reboot: v("auto_reboot"), reports: v("reports"),
+    auto_reboot: v("auto_reboot"), reports: v("reports"), auto_replace: v("auto_replace"),
   };
 }
 // the one-line summary each folded section shows
@@ -1684,11 +1700,12 @@ function summaries(c) {
     sites: (c.sites || []).filter(x => x.host.trim()).map(x => esc(x.host.trim())).join(", ") || "None",
     reports: c.reports ? `On · port 1338${c.domain ? ` and help.${esc(c.domain)}` : ""}` : "Off",
     backup: c.backup_schedule === "off" ? `<span class="meh">Off</span>` : `Nightly · keeps ${esc(c.backup_keep)}`,
+    damaged: c.auto_replace ? "Replaced by themselves · at most 10 a day" : "Each one waits for you",
     updates: c.auto_reboot ? "Automatic · restarts by itself at 04:45 when needed" : "Automatic · you restart when Home asks",
   };
 }
 // the sections in four groups, so each is easy to find
-const SGROUPS = [["Where shows come from", ["usenet", "indexers", "language", "subtitles", "livetv"]],
+const SGROUPS = [["Where shows come from", ["usenet", "indexers", "language", "subtitles", "livetv", "damaged"]],
   ["Reaching it", ["remote", "sites"]], ["For the people who watch", ["reports", "notify"]], ["The server", ["backup", "updates", "tz"]]];
 const SECTIONS = SGROUPS.flatMap(g => g[1]);
 async function pageSettings() {
