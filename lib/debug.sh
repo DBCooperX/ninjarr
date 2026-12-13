@@ -5,7 +5,10 @@
 #   or Dojo → Server → Tools → "Look into one movie or episode" (job: debug Words.Joined HOURS)
 #
 # Looks through the last HOURS (default 24) for the title, written with spaces, dots, dashes or
-# underscores alike, case ignored:
+# underscores alike, case ignored, and under every other name it goes by: typed in English, in
+# German (as Emby may show it) or as a release name, it's matched to its Sonarr series or Radarr movie
+# first (titles, alternate titles, Emby's names and ids, the release a library link plays from), and
+# all of their names are looked for:
 #   the library file (link, where it plays from, size), Sonarr's and Radarr's queue (with the reason
 #   an import waits) and history, the logs of AIOStreams, Sonarr, Radarr, Prowlarr and Bazarr (no
 #   stack-trace lines), Emby's server log and which ffmpeg logs name it (converted or repackaged),
@@ -18,13 +21,91 @@
 DEBUG_LINES=40   # lines per source at most (the newest)
 
 # dbg_pattern TEXT — an extended regex: the words in order, anything but letters and digits between
-# them (spaces, dots, dashes, an apostrophe or nothing) and maybe a year, as release names add one
+# them (spaces, dots, dashes, an apostrophe or nothing) and maybe a year, as release names add one.
+# An umlaut matches itself, its two-letter spelling or the bare vowel ("Brücke": Bruecke, Brucke).
 dbg_pattern() {
-  local w out="" sep=""
-  for w in $(tr -c 'A-Za-z0-9\n' ' ' <<<"$1"); do
+  local w out="" sep="" t
+  t=$(sed 's/ä/QQAE/g; s/Ä/QQAE/g; s/ö/QQOE/g; s/Ö/QQOE/g; s/ü/QQUE/g; s/Ü/QQUE/g; s/ß/QQSS/g' <<<"$1")
+  for w in $(tr -c 'A-Za-z0-9\n' ' ' <<<"$t"); do
     out+="$sep$w"; sep='([^A-Za-z0-9]+(19|20)[0-9]{2})?[^A-Za-z0-9]*'
   done
+  out=${out//QQAE/(ae|ä|a)}; out=${out//QQOE/(oe|ö|o)}; out=${out//QQUE/(ue|ü|u)}; out=${out//QQSS/(ss|ß)}
   printf '%s' "$out"
+}
+
+# dbg_split TEXT — the name, a tab, and the rest: the episode ("S01E02", "S01") and what follows it
+dbg_split() {
+  local name
+  name=$(sed -E 's/[^A-Za-z0-9]+[Ss][0-9]{1,2}([Ee][0-9]{1,3})?([^A-Za-z0-9].*)?$//' <<<"$1")
+  printf '%s\t%s\n' "$name" "${1:${#name}}"
+}
+
+# dbg_resolve NAME EMBY SONARR RADARR [FOLDER…] — every name the title goes by, one per line: the
+# Sonarr series, Radarr movie and Emby item whose name (title, alternate or original title) is NAME
+# or one of the library FOLDERs, and those that share an id with them (the TVDB, TMDB or IMDb id),
+# so a German name in Emby leads to the English one in Sonarr and the other way round. Pure (jq).
+dbg_resolve() {
+  local name=$1 emby=$2 sonarr=$3 radarr=$4; shift 4
+  jq -rn --arg name "$name" --argjson emby "${emby:-null}" --argjson sonarr "${sonarr:-null}" \
+     --argjson radarr "${radarr:-null}" --args '
+    def norm: gsub("[äÄ]"; "ae") | gsub("[öÖ]"; "oe") | gsub("[üÜ]"; "ue") | gsub("ß"; "ss")
+              | ascii_downcase | gsub("[^a-z0-9]"; "");
+    def bare: sub("\\s*\\(\\d{4}\\)\\s*$"; "");          # "Film (2016)" → "Film"
+    def ids($kind; $o): [($o | to_entries[] | select(.value != null and .value != 0 and .value != "")
+                          | "\($kind):\(.key):\(.value | tostring | ascii_downcase)")];
+    def arr: if type == "array" then . else [] end;
+    ( [$sonarr | arr | .[] | {names: ([.title] + [.alternateTitles[]?.title]),
+          ids: ids("tv"; {tvdb: .tvdbId, tmdb: .tmdbId, imdb: .imdbId})}]
+    + [$radarr | arr | .[] | {names: ([.title, .originalTitle] + [.alternateTitles[]?.title]),
+          ids: ids("movie"; {tmdb: .tmdbId, imdb: .imdbId})}]
+    + [($emby | if type == "object" then .Items else [] end | arr)[] | select(.Type == "Series" or .Type == "Movie")
+        | {names: [.Name, .OriginalTitle],
+           ids: ids(if .Type == "Series" then "tv" else "movie" end; (.ProviderIds // {}) | with_entries(.key |= ascii_downcase))}]
+    ) | map(.names |= map(select(type == "string" and length > 0)) | .keys = (.names | map(bare | norm))) as $items
+    | ([$name, $ARGS.positional[]] | map(bare | norm) | map(select(length > 0))) as $want
+    | ($want | map(sub("(19|20)[0-9]{2}$"; "")) | map(select(length > 0))) as $want2
+    # first by name, then by the ids of what that found (twice: Emby ↔ Sonarr/Radarr both ways)
+    | [$items[] | select(any(.keys[]; IN(($want + $want2)[])))] as $hit1
+    | [$hit1[].ids[]] as $id1 | [$items[] | select(any(.ids[]; IN($id1[])))] as $hit2
+    | [$hit2[].ids[]] as $id2 | [$items[] | select(any(.ids[]; IN($id2[])))] as $hit3
+    | [($hit1 + $hit3)[] | .names[] | bare] | unique_by(norm) | .[] | select(norm | length >= 2)' "$@"
+}
+
+# dbg_names TEXT — every other name the title goes by (dbg_resolve), from the apps and the library
+dbg_names() {
+  local name rest pat dir emby="" sonarr="" radarr="" folders=()
+  IFS=$'\t' read -r name rest < <(dbg_split "$1")
+  [[ -n "$(dbg_pattern "$name")" ]] || return 0
+  pat=$(dbg_pattern "$1")
+  # a release name: the library link that plays from it is filed under the show's or film's folder
+  for dir in "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies"; do
+    [[ -d "$dir" ]] || continue
+    while IFS= read -r f; do folders+=("$f"); done < <(find "$dir" -mindepth 2 -type l -printf '%P\t%l\n' 2>/dev/null \
+      | grep -iE -- "$pat" | cut -f1 | cut -d/ -f1 | sort -u | head -n 3)
+  done
+  [[ -n "${EMBY_API_KEY:-}" ]] && emby=$(curl -sS --max-time 20 -H "X-Emby-Token: $EMBY_API_KEY" \
+    "${EMBY:-http://localhost:8096/emby}/Items?Recursive=true&IncludeItemTypes=Series,Movie&Fields=ProviderIds,OriginalTitle" 2>/dev/null)
+  [[ -n "${SONARR_API_KEY:-}" ]] && sonarr=$(curl -sS --max-time 20 -H "X-Api-Key: $SONARR_API_KEY" "http://localhost:8989/api/v3/series" 2>/dev/null)
+  [[ -n "${RADARR_API_KEY:-}" ]] && radarr=$(curl -sS --max-time 20 -H "X-Api-Key: $RADARR_API_KEY" "http://localhost:7878/api/v3/movie" 2>/dev/null)
+  jq -e . >/dev/null 2>&1 <<<"$emby" || emby=null
+  jq -e . >/dev/null 2>&1 <<<"$sonarr" || sonarr=null
+  jq -e . >/dev/null 2>&1 <<<"$radarr" || radarr=null
+  # each name once, and not the one typed
+  { printf '%s\n' "$name"; dbg_resolve "$name" "$emby" "$sonarr" "$radarr" "${folders[@]}"; printf '%s\n' "${folders[@]}"; } \
+    | awk 'NF { k = tolower($0); sub(/[[:space:]]*\([0-9][0-9][0-9][0-9]\)[[:space:]]*$/, "", k); gsub(/[^a-z0-9]/, "", k)
+                if (k != "" && !(k in seen)) { seen[k] = 1; if (NR > 1) print } }'
+}
+
+# dbg_patterns TEXT [NAME…] — one regex for TEXT and the same episode under each other NAME
+dbg_patterns() {
+  local term=$1 name rest n p out seen=$'\n'; shift
+  IFS=$'\t' read -r name rest < <(dbg_split "$term")
+  for n in "$name" "$@"; do
+    p=$(dbg_pattern "$n$rest")
+    [[ -n "$p" && "$seen" != *$'\n'"${p,,}"$'\n'* ]] || continue
+    seen+="${p,,}"$'\n'; out+="${out:+|}$p"
+  done
+  printf '(%s)' "$out"
 }
 
 # dbg_secrets — every value in ninjarr.env that must not leave the VM, one per line, longest first
@@ -96,12 +177,18 @@ dbg_arr() {
 
 # debug_collect TEXT HOURS — the report on stdout, cleaned (also used for viewers' reports)
 debug_collect() {
-  local term=$1 hours=$2 pat since dir f c n
-  pat=$(dbg_pattern "$term"); since="${hours}h"
+  local term=$1 hours=$2 pat since dir f c n aka=()
+  while IFS= read -r n; do aka+=("$n"); done < <(dbg_names "$term" 2>/dev/null | head -n 12)
+  pat=$(dbg_patterns "$term" "${aka[@]}"); since="${hours}h"
   {
     set +e +o pipefail   # (a subshell) a source with nothing to say is no error
     printf 'ninjarr %s debug · "%s" · last %sh · %s (%s)\n' "$NINJARR_VERSION" "$term" "$hours" \
       "$(date -u '+%F %H:%M UTC')" "$(date '+%H:%M %Z')"
+    if (( ${#aka[@]} )); then
+      printf 'Also looked for: %s\n' "$(printf '%s\n' "${aka[@]}" | paste -sd'|' | sed 's/|/ · /g')"
+    else
+      printf 'Also looked for: (no other name found in Sonarr, Radarr, Emby or the library)\n'
+    fi
 
     dbg_head "Library (links named like it, where they play from)"
     for dir in "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies"; do

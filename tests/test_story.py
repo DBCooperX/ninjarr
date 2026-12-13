@@ -1,5 +1,5 @@
 """A title's story across the apps (dojo/story.py)."""
-from story import build_story, find_item, norm, split_year
+from story import belongs, build_story, find_item, norm, split_year
 
 
 def ts(s):
@@ -35,3 +35,19 @@ def test_story_keeps_the_newest():
     plays = [{"started": t, "user": "u", "kind": "movie", "watched": 60} for t in range(1, 51)]
     st = build_story("Film (2001)", "movie", [], [], [], [], plays, ts, limit=40)
     assert len(st["events"]) == 40 and st["earlier"] == 10 and st["events"][0]["t"] == 11
+
+
+def test_find_item_by_another_name_or_by_emby_ids():
+    sonarr = [{"id": 7, "title": "The Lord of the Rings: The Rings of Power", "tvdbId": 367506, "alternateTitles": [{"title": "LOTR Rings of Power"}]}]
+    emby = [{"Name": "Der Herr der Ringe: Die Ringe der Macht", "ProviderIds": {"Tvdb": "367506"}}]
+    assert find_item(sonarr, "LOTR Rings of Power")["id"] == 7
+    assert find_item(sonarr, "Der Herr der Ringe: Die Ringe der Macht") is None
+    assert find_item(sonarr, "Der Herr der Ringe: Die Ringe der Macht", emby)["id"] == 7
+    assert find_item([{"id": 1, "title": "Die Brücke"}], "Die Bruecke")["id"] == 1
+
+
+def test_checks_and_reports_belong_to_a_title_by_any_of_its_names():
+    keys = {norm("Der Herr der Ringe: Die Ringe der Macht"), norm("The Lord of the Rings: The Rings of Power")}
+    assert belongs("der herr der ringe die ringe der macht S03", keys)
+    assert belongs("/opt/x/library/tv/The Lord of the Rings - The Rings of Power/Season 3/The Lord of the Rings - The Rings of Power - S03E03.mkv", keys)
+    assert not belongs("The Lord of the Rings The Two Towers (2002)", keys) and not belongs("", keys)

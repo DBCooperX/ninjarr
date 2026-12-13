@@ -23,7 +23,7 @@ import time
 import warnings
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 import history
@@ -1773,12 +1773,18 @@ def collect_story(env, grp, via):
     movie = story.split_year(grp)[1] is not None or any(p.get("kind") == "movie" for p in plays)
     kind = "movie" if movie else "episode"
     item, hist = None, []
+    # Emby may name it in another language than Sonarr/Radarr do: its items under this name give the ids to match by
+    name = story.split_year(grp)[0]
+    emby = (get_json("emby", "/emby/Items?" + urlencode({"Recursive": "true", "IncludeItemTypes": "Movie" if movie else "Series",
+                                                           "SearchTerm": name, "Fields": "ProviderIds,OriginalTitle", "Limit": 20}),
+                     env, {}) or {}).get("Items") or []
+    emby = [e for e in emby if story.norm(e.get("Name")) == story.norm(name)]
     if movie:
-        item = story.find_item(get_json("radarr", "/api/v3/movie", env, []), grp)
+        item = story.find_item(get_json("radarr", "/api/v3/movie", env, []), grp, emby)
         if item:
             hist = get_json("radarr", f"/api/v3/history/movie?movieId={item['id']}", env, []) or []
     else:
-        item = story.find_item(get_json("sonarr", "/api/v3/series", env, []), grp)
+        item = story.find_item(get_json("sonarr", "/api/v3/series", env, []), grp, emby)
         if item:
             hist = get_json("sonarr", f"/api/v3/history/series?seriesId={item['id']}&includeEpisode=true", env, []) or []
     reqs = []
@@ -1787,10 +1793,10 @@ def collect_story(env, grp, via):
             m = r.get("media") or {}
             if (item.get("tmdbId") and m.get("tmdbId") == item.get("tmdbId")) or (item.get("tvdbId") and m.get("tvdbId") == item.get("tvdbId")):
                 reqs.append(r)
-    want = story.norm(story.split_year(grp)[0])
-    mine = lambda t: story.norm(t).startswith(want) if want else False
-    cut = [c for c in cutcheck_entries(365) if mine(c["title"])]
-    reps = [r for r in viewer_reports(365) if mine(r["title"])]
+    # checks and reports name it by the release (often German), the library file (Sonarr's name) or Emby's title
+    keys = {story.norm(n) for n in [name] + story.names(item or {}) + [n for e in emby for n in story.names(e)]} - {""}
+    cut = [c for c in cutcheck_entries(365) if story.belongs(c["title"], keys) or story.belongs(c["file"], keys)]
+    reps = [r for r in viewer_reports(365) if story.belongs(r["title"], keys) or story.belongs(r["file"], keys)]
     return story.build_story(grp, kind, hist, reqs, cut, reps, plays, ts)
 
 

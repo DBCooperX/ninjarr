@@ -30,3 +30,37 @@ USENET_PROVIDERS='[{"host":"news.provider.example","username":"someone","passwor
                    "someone", "s3cr3tpw", "me@example.com", "zzzzzz999"):
         assert secret not in out
     assert "192.168.1.5" in out and "Europe/Zurich" in out
+
+
+SONARR = '[{"title":"The Lord of the Rings: The Rings of Power","tvdbId":367506,"tmdbId":84773,"alternateTitles":[{"title":"LOTR Rings of Power"}]},{"title":"Firefly Wedding","tvdbId":1}]'
+RADARR = '[{"title":"Angry Birds","originalTitle":"The Angry Birds Movie","tmdbId":153518,"alternateTitles":[{"title":"Angry Birds - Der Film"}]},{"title":"The Lord of the Rings: The Fellowship of the Ring","tmdbId":120}]'
+EMBY = ('{"Items":[{"Type":"Series","Name":"Der Herr der Ringe: Die Ringe der Macht","ProviderIds":{"Tvdb":"367506"}},'
+        '{"Type":"Movie","Name":"Der Herr der Ringe: Die Gefährten","ProviderIds":{"Tmdb":"120"}}]}')
+
+
+def resolve(name, *folders):
+    args = " ".join(f"'{f}'" for f in folders)
+    return bash(f"dbg_resolve '{name}' '{EMBY}' '{SONARR}' '{RADARR}' {args}").splitlines()
+
+
+def test_a_german_english_or_release_name_finds_every_name_of_the_title():
+    german = resolve("Der Herr der Ringe Die Ringe der Macht")
+    assert "The Lord of the Rings: The Rings of Power" in german and "LOTR Rings of Power" in german
+    assert "Der Herr der Ringe: Die Ringe der Macht" in resolve("The.Lord.of.the.Rings.The.Rings.of.Power")
+    assert "The Lord of the Rings: The Fellowship of the Ring" in resolve("Der Herr der Ringe Die Gefaehrten")
+    assert "The Angry Birds Movie" in resolve("Angry Birds (2016)")
+    # a release name: the library folder its link is filed under leads to the rest
+    assert "Der Herr der Ringe: Die Ringe der Macht" in resolve("der herr", "The Lord of the Rings - The Rings of Power")
+    assert resolve("Nothing Like It") == [] and bash("dbg_resolve x null null null") == ""
+    # the other Lord of the Rings titles don't come along
+    assert not any("Fellowship" in n for n in resolve("The Lord of the Rings The Rings of Power"))
+
+
+def test_each_name_is_looked_for_with_the_episode():
+    assert bash('dbg_split "Der Herr der Ringe: Die Ringe der Macht S03E03"') == "Der Herr der Ringe: Die Ringe der Macht\t S03E03\n"
+    assert bash('dbg_split "Some.Movie.2016"') == "Some.Movie.2016\t\n"
+    pat = bash('dbg_patterns "Der Herr der Ringe Die Ringe der Macht S03E03" "The Lord of the Rings: The Rings of Power" "Die Brücke"')
+    names = ["The Lord of the Rings - The Rings of Power - S03E03 - The Secret Fire.mkv",
+             "der.herr.der.ringe.die.ringe.der.macht.s03e03.german.dl.2160p-grp.mkv", "Die.Bruecke.S03E03", "Die Brücke S03E03"]
+    got = bash(f'grep -ciE -- "{pat}"', "\n".join(names + ["The.Lord.of.the.Rings.The.Rings.of.Power.S03E04"]) + "\n")
+    assert got.strip() == str(len(names))

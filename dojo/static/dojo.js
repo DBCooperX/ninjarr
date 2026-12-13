@@ -203,6 +203,10 @@ async function watchJobs() {
   pill.hidden = !live;
   if (live) { S.lastJob = live.id; $("#jobpilltext").textContent = jobLabel(live.cmd) + "…"; }
 }
+// A title for the debug job: its words joined by dots, umlauts spelled out ("Die Brücke" → Die.Bruecke) and
+// other accents dropped, so a German name gets there whole (the host matches it to every name it goes by)
+const debugWords = s => ((s || "").replace(/[äÄöÖüÜ]/g, c => ({ ä: "ae", Ä: "Ae", ö: "oe", Ö: "Oe", ü: "ue", Ü: "Ue" })[c]).replace(/ß/g, "ss")
+  .normalize("NFD").replace(/[\u0300-\u036f]/g, "").match(/[A-Za-z0-9]+/g) || []).join(".").slice(0, 100)
 const jobLabel = c => ({ apply: "Applying settings", reboot: "Restarting the server", wire: "Re-applying settings", update: "Updating", backup: "Backing up", doctor: "Running the full check", "fix-imports": "Fixing stuck imports", "check-library": "Checking the whole library", "replace-file": "Replacing a file", "keep-file": "Keeping a file", "drive-finish": "Connecting Google Drive", "restore-drive": "Restoring from Google Drive", debug: "Gathering every app's logs on a title" })[c.split(" ")[0]]
   || (c.startsWith("restart") ? `Restarting ${c.split(" ")[1]}` : c.startsWith("restore") ? "Restoring"
     : c.startsWith("try-version") ? `Trying ${APPNAME[c.split(" ")[1]] || c.split(" ")[1]} ${c.split(" ")[2]}`
@@ -1297,7 +1301,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest("[data-wtitle],[data-lookinto]");
   if (!t || (S.page === "watching" && !t.dataset.lookinto)) return;
   e.preventDefault();
-  if (t.dataset.lookinto) { const words = (t.dataset.lookinto.match(/[A-Za-z0-9]+/g) || []).join(".").slice(0, 100); if (words) runJob(`debug ${words} 168`); return; }
+  if (t.dataset.lookinto) { const words = debugWords(t.dataset.lookinto); if (words) runJob(`debug ${words} 168`); return; }
   openTitle(t.dataset.wtitle, t.dataset.wvia);
 });
 // clicks inside Watching (called after each render)
@@ -1973,7 +1977,7 @@ async function pageServer() {
   if (dbg) {
     const goDebug = () => {
       // the host takes letters and digits only; any other mark between words matches anything
-      const words = (el.querySelector("#debugtitle").value.match(/[A-Za-z0-9]+/g) || []).join(".").slice(0, 100);
+      const words = debugWords(el.querySelector("#debugtitle").value);
       if (!words) { toast("Type a show with its episode (Show S01E02) or a movie's name.", "fail"); return; }
       runJob(`debug ${words} ${el.querySelector("#debughours").value}`);
     };

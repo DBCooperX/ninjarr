@@ -11,9 +11,29 @@ ARR_EVENTS = {"grabbed": "grab", "downloadFolderImported": "import", "episodeFil
               "downloadFailed": "failed", "importFailed": "failed", "episodeFileDeleted": "deleted", "movieFileDeleted": "deleted"}
 
 
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
 def norm(t):
-    """Titles as the apps spell them differ in marks and case: "Marvel's Agents of S.H.I.E.L.D." ~ "Marvels Agents of SHIELD"."""
-    return re.sub(r"[^a-z0-9]+", "", (t or "").lower())
+    """Titles as the apps spell them differ in marks and case: "Marvel's Agents of S.H.I.E.L.D." ~ "Marvels Agents of SHIELD",
+    "Die Brücke" ~ "Die.Bruecke"."""
+    return re.sub(r"[^a-z0-9]+", "", (t or "").lower().translate(UMLAUTS))
+
+
+def names(x):
+    """Every name a Sonarr series, Radarr movie or Emby item goes by: its title, original title
+    (Emby may show a German one, Sonarr the English one) and alternate titles."""
+    out = [x.get("title"), x.get("originalTitle"), x.get("Name"), x.get("OriginalTitle")]
+    out += [a.get("title") for a in x.get("alternateTitles") or [] if isinstance(a, dict)]
+    return [n for n in out if isinstance(n, str) and n]
+
+
+def ids(x):
+    """{"tvdb:1", "tmdb:2", "imdb:tt3"} for an arr item or an Emby item (ProviderIds)."""
+    pid = {k.lower(): v for k, v in (x.get("ProviderIds") or {}).items()}
+    raw = {"tvdb": x.get("tvdbId") or pid.get("tvdb"), "tmdb": x.get("tmdbId") or pid.get("tmdb"),
+           "imdb": x.get("imdbId") or pid.get("imdb")}
+    return {f"{k}:{str(v).lower()}" for k, v in raw.items() if v not in (None, "", 0, "0")}
 
 
 def split_year(grp):
@@ -22,14 +42,26 @@ def split_year(grp):
     return (m.group(1), int(m.group(2))) if m else (grp or "", None)
 
 
-def find_item(items, grp):
-    """The Sonarr series or Radarr movie that GRP (the name Emby files plays under) stands for."""
+def find_item(items, grp, emby=()):
+    """The Sonarr series or Radarr movie that GRP (the name Emby files plays under) stands for: by any
+    of its names, or, when Emby shows it under a name the arr doesn't know (a German title for an
+    English show), by the ids of the Emby items EMBY that carry that name."""
     name, year = split_year(grp)
     want = norm(name)
-    hits = [x for x in items or [] if want and norm(x.get("title")) == want]
+    hits = [x for x in items or [] if want and any(norm(n) == want for n in names(x))]
+    if not hits:
+        known = set().union(*[ids(e) for e in emby or () if any(norm(n) == want for n in names(e))] or [set()])
+        hits = [x for x in items or [] if known & ids(x)]
     if year:
         hits = [x for x in hits if not x.get("year") or abs(int(x["year"]) - year) <= 1] or hits
     return hits[0] if hits else None
+
+
+def belongs(t, keys):
+    """Whether a title or file name (a release, a library file, "Show S01E02 · Name") is one of KEYS
+    (norm()ed names of the title) followed by anything."""
+    n = norm((t or "").rsplit("/", 1)[-1])
+    return any(len(k) >= 3 and n.startswith(k) for k in keys)
 
 
 def ep_label(season, episode):
