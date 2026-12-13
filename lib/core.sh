@@ -5,7 +5,7 @@
 # API_KEY must be set by the caller (arr_use does that).
 api() {
   local m=$1 url=$2 body=${3:-} out code resp
-  local -a args=(-sS --max-time 60 -w $'\n%{http_code}' -X "$m" "$url" -H "X-Api-Key: ${API_KEY:-}")
+  local -a args=(-sS --max-time "${API_TIMEOUT:-60}" -w $'\n%{http_code}' -X "$m" "$url" -H "X-Api-Key: ${API_KEY:-}")
   [[ -n "$body" ]] && args+=(-H 'Content-Type: application/json' --data-binary "$body")
   out=$(curl "${args[@]}" 2>>"$LOG") || { printf 'API %s %s -> curl failed\n\n' "$m" "$url" >>"$LOG"; return 1; }
   code=${out##*$'\n'}; resp=${out%$'\n'*}

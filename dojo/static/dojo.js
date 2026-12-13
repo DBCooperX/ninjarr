@@ -660,8 +660,9 @@ function reportResult(r) {
   const ok = t => `<span class="tag2 ok">${t}</span>`, meh = t => `<span class="tag2 meh">${t}</span>`, plain = t => `<span class="tag2">${t}</span>`;
   const scope = r.scope === "season" ? ` · season ${r.season ?? ""}` : r.scope === "series" ? " · whole series" : "";
   return ({ replaced: ok((r.by_admin ? "Replaced by you" : "Replaced") + scope), manual: meh("Pick another in Sonarr or Radarr"), dismissed: plain("Kept by you"),
-    gone: plain("Already replaced"), failed: meh("Replace failed"), limit: plain("Too many reports that day"), limit_replace: plain("Daily replacements used up"), checking: plain("Being checked") }[r.status])
-    || plain({ damaged: "Damaged, kept", fine: "File is fine, kept", language_missing: "No language, kept", language_ok: "Language is there", unknown: "Couldn't tell" }[r.verdict] || "–");
+    gone: plain("Already replaced"), failed: meh("Replace failed"), limit: plain("Too many reports that day"), limit_replace: plain("Daily replacements used up"), checking: plain("Being checked"),
+    replacing: plain("Being replaced"), no_language: plain("No copy with the language yet, kept") }[r.status])
+    || plain({ damaged: "Damaged, kept", fine: "File is fine, kept", language_missing: "No language, kept", language_none: "No copy with the language yet, kept", language_ok: "Language is there", unknown: "Couldn't tell" }[r.verdict] || "–");
 }
 
 function libraryPage(d, T, win) {

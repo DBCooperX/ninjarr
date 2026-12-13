@@ -158,3 +158,21 @@ def test_dojo_reads_reports_and_drops_what_it_does_not_know(tmp_path, monkeypatc
     dd.mkdir()
     (dd / f"{'3' * 16}.txt").write_text("every app's logs")
     assert health.viewer_reports(30)[0]["details"] is True
+
+
+def test_a_replace_that_never_finished_may_be_pressed_again(page):
+    report, c, tmp = page
+    sign_in(c)
+    now = int(time.time())
+    r = {"id": "6" * 16, "user": USER, "item": "123", "kind": "stops", "at": now, "status": "replacing",
+         "replacing_at": now, "type": "Episode", "season": 3}
+    (tmp / "out" / f"{r['id']}.json").write_text(json.dumps(r))
+    # the host is working on it: the page says so and turns a second press away
+    assert c.get(f"/api/report/{r['id']}").json["report"]["status"] == "replacing"
+    assert c.post(f"/api/report/{r['id']}/replace", json={"scope": "series"}, headers=H).status_code == 409
+    # cut off half an hour ago: it shows as failed and can be tried again
+    r["replacing_at"] = now - 3600
+    (tmp / "out" / f"{r['id']}.json").write_text(json.dumps(r))
+    assert c.get(f"/api/report/{r['id']}").json["report"]["status"] == "failed"
+    assert c.post(f"/api/report/{r['id']}/replace", json={"scope": "series"}, headers=H).status_code == 200
+    assert json.loads((tmp / "queue" / f"{r['id']}-replace").read_text())["scope"] == "series"

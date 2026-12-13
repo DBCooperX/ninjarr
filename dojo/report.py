@@ -261,10 +261,21 @@ def hand_in(req):
     os.replace(tmp, QUEUE / name)
 
 
+REPLACING_STALE = 1800  # lib/reports.sh REPORT_REPLACING_STALE: a replace that never finished
+
+
+def settled(r):
+    """A report whose replace was cut off mid-way (the host went down) counts as failed: it may be tried again."""
+    if r.get("status") == "replacing" and r.get("replacing_at") and time.time() - r["replacing_at"] > REPLACING_STALE:
+        r = dict(r, status="failed")
+    return r
+
+
 def public(r):
     """A report as its author sees it (no file links)."""
     keep = ("id", "item", "kind", "note", "at", "title", "status", "verdict", "findings", "replaceable", "replaced_at", "app",
-            "type", "season", "series", "scope", "replaced_n", "manual_n")
+            "type", "season", "series", "scope", "replaced_n", "manual_n", "replacing_at")
+    r = settled(r)
     return {k: r.get(k) for k in keep}
 
 
@@ -309,7 +320,8 @@ def api_report_get(rid):
         return jsonify(ok=True, report={"id": rid, "status": "queued" if pending else "checking"})
     if r.get("user") != session["uid"]:
         return jsonify(ok=False), 404
-    if r.get("status") in ("done", "waiting", "failed") and any(QUEUE.glob(f"{rid}-replace")):
+    r = settled(r)
+    if r.get("status") in ("done", "waiting", "failed", "no_language") and any(QUEUE.glob(f"{rid}-replace")):
         r["status"] = "replacing"
     return jsonify(ok=True, report=public(r))
 
@@ -324,8 +336,9 @@ def api_report_replace(rid):
         return jsonify(ok=False, message="That report isn't checked yet."), 409
     if r.get("user") != session["uid"]:
         return jsonify(ok=False), 404
+    r = settled(r)
     # whatever the check found: the person who watched it may want another copy anyway
-    if r.get("status") not in ("done", "waiting", "failed"):
+    if r.get("status") not in ("done", "waiting", "failed", "no_language"):
         return jsonify(ok=False, message="This one is already being taken care of."), 409
     b = request.get_json(silent=True) or {}
     scope = str(b.get("scope") or "episode")

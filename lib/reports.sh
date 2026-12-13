@@ -28,6 +28,7 @@
 #                             "Copy details"; not in the page's container (30 days)
 
 REPORTS_DIR="$ROOT/.state/reports"
+REPORT_REPLACING_STALE=1800   # seconds before a replace that never finished counts as failed
 REPORT_KEEP_DAYS=30
 REPORT_FULL_READ_SECONDS=1800
 
@@ -257,7 +258,13 @@ report_check() {
         hit=$(jq -r --arg c "$codes" '[.[] | select(.l as $l | $l != "" and ($c | contains(" " + $l + " ")))] | length' <<<"$have")
         def=$(jq -r --arg c "$codes" '[.[] | select(.l as $l | .d and $l != "" and ($c | contains(" " + $l + " ")))] | length' <<<"$have")
         tracks=$(jq -r '[.[] | .t] | join(", ")' <<<"$have")
-        if (( hit == 0 )); then add audio_missing "$tracks"; verdict=language_missing
+        if (( hit == 0 )); then
+          add audio_missing "$tracks"; verdict=language_missing
+          # replacing only helps if there is a copy with it: ask Sonarr/Radarr what the indexers have
+          local found
+          if found=$(report_lang_find "$link" episode) && [[ "$found" =~ ^[0-9]+$ ]]; then
+            if (( found > 0 )); then add lang_release_found "$found"; else add lang_release_none; verdict=language_none; fi
+          fi
         elif (( def == 0 )); then add audio_not_default "$tracks"; verdict=language_ok
         else add audio_present "$tracks"; verdict=language_ok; fi
         findings=$(jq -c --arg w "$want" '. + [{code: "wanted", detail: $w}]' <<<"$findings")
@@ -276,6 +283,44 @@ report_check() {
     '.verdict = $v | .status = $s | .findings = $f | .checked_at = $t | .replaceable = ($v == "damaged" or $v == "language_missing")' <<<"$base")"
 }
 
+# report_lang_find LINK SCOPE — how many releases Sonarr/Radarr can find right now with the preferred
+# language (the indexers are asked, like an interactive search; up to a few minutes). Releases the
+# app turns down (blocklisted, not allowed by the profile, …) don't count. An episode looks for that
+# episode; a season or the whole series for the reported episode's season (packs included).
+# Prints the count; fails when the app can't be asked.
+report_lang_find() {
+  local link=$1 scope=${2:-episode} want=${PREFERRED_LANGUAGE:-German} p q sid files fid sn eps ep rel
+  p="/library/${link#"$NINJARR_DATA/library/"}"
+  case $p in
+    /library/tv/*)
+      arr_use sonarr; [[ -n "${API_KEY:-}" ]] || return 1
+      sid=$(api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .id) // empty') || return 1
+      [[ -n "$sid" ]] || return 1
+      files=$(api GET "$BASE/episodefile?seriesId=$sid") || return 1
+      fid=$(jq -r --arg p "$p" 'first(.[] | select(.path == $p) | .id) // empty' <<<"$files")
+      sn=$(jq -r --arg p "$p" 'first(.[] | select(.path == $p) | .seasonNumber) // empty' <<<"$files")
+      [[ -n "$fid" && -n "$sn" ]] || return 1
+      if [[ $scope == episode ]]; then
+        eps=$(api GET "$BASE/episode?seriesId=$sid") || return 1
+        ep=$(jq -r --argjson f "$fid" 'first(.[] | select(.episodeFileId == $f) | .id) // empty' <<<"$eps")
+        [[ -n "$ep" ]] || return 1
+        q="episodeId=$ep"
+      else
+        q="seriesId=$sid&seasonNumber=$sn"
+      fi ;;
+    /library/movies/*)
+      arr_use radarr; [[ -n "${API_KEY:-}" ]] || return 1
+      ep=$(api GET "$BASE/movie" | jq -r --arg p "$p" 'first(.[] | select(.movieFile.path? == $p) | .id) // empty') || return 1
+      [[ -n "$ep" ]] || return 1
+      q="movieId=$ep" ;;
+    *) return 1 ;;
+  esac
+  rel=$(API_TIMEOUT=300 api GET "$BASE/release?$q") || return 1
+  jq -r --arg w "${want,,}" '[.[] | select((.rejected // false) | not)
+    | select(((.languages // []) | any((.name // "") | ascii_downcase == $w))
+          or ((.customFormats // []) | any((.name // "") | ascii_downcase == $w + " audio")))] | length' <<<"$rel"
+}
+
 # report_replace ID [ADMIN] [SCOPE] — blocklists the release behind a report and searches for another.
 # SCOPE: episode (default), season or series — every episode file of that season or series goes,
 # each release blocklisted once, and one search follows (lib/cutcheck.sh cut_replace_scope). The
@@ -288,9 +333,29 @@ report_replace() {
   f="$REPORTS_DIR/out/$id.json"
   r=$(cat "$f" 2>/dev/null) || return 1
   now=$(date +%s)
-  [[ "$(jq -r .status <<<"$r")" =~ ^(done|waiting|failed)$ ]] || return 0
+  # a replace that was cut off (the host went down mid-way) may be pressed again after 30 minutes
+  if [[ "$(jq -r .status <<<"$r")" == replacing ]]; then
+    (( now - $(jq -r '.replacing_at // 0' <<<"$r") > REPORT_REPLACING_STALE )) || return 0
+    r=$(jq '.status = "failed"' <<<"$r")
+  fi
+  [[ "$(jq -r .status <<<"$r")" =~ ^(done|waiting|failed|no_language)$ ]] || return 0
+  echo "report $id: replace $scope$( (( admin == 1 )) && echo " (from Dojo)")"
+  # the page shows "Replacing it…" from now on, not the Replace button again
+  r=$(jq --argjson t "$now" --arg sc "$scope" '.status = "replacing" | .replacing_at = $t | .scope = $sc' <<<"$r")
+  report_write "$id" "$r"
   # the library link this report is about: the one Emby named, if it still points where it did
   link=$(report_link "$r") || { report_write "$id" "$(jq --argjson t "$now" '.status = "gone" | .replaced_at = $t' <<<"$r")"; return 0; }
+  # wrong language: only replace when there is a copy with it to take its place
+  local want=${PREFERRED_LANGUAGE:-German} found
+  if [[ "$(jq -r .kind <<<"$r")" == language && "${want,,}" != none ]]; then
+    found=$(report_lang_find "$link" "$scope") && [[ "$found" =~ ^[0-9]+$ ]] \
+      || { echo "report $id: Sonarr/Radarr couldn't be asked for releases"; report_write "$id" "$(jq '.status = "failed"' <<<"$r")"; return 1; }
+    echo "report $id: $found release(s) with ${PREFERRED_LANGUAGE:-German}"
+    if (( found == 0 )); then
+      report_write "$id" "$(jq --argjson t "$now" --arg sc "$scope" '.status = "no_language" | .checked_at = $t | .scope = $sc' <<<"$r")"
+      return 0
+    fi
+  fi
   out=$(cut_replace_scope "$link" "$scope") || { report_write "$id" "$(jq '.status = "failed"' <<<"$r")"; return 1; }
   while IFS=$'\t' read -r state title app l; do
     case $state in
@@ -302,6 +367,7 @@ report_replace() {
     esac
   done <<<"$out"
   if (( nr > 0 )); then state=replaced; elif (( nm > 0 )); then state=manual; else state=gone; fi
+  echo "report $id: $scope → $nr replaced, $nm for you"
   report_write "$id" "$(jq --arg s "$state" --argjson t "$now" --arg a "${firsta:-sonarr}" --argjson adm "$admin" \
     --arg sc "$scope" --argjson nr "$nr" --argjson nm "$nm" \
     '.status = $s | .replaced_at = $t | .app = $a | .by_admin = ($adm == 1) | .scope = $sc | .replaced_n = $nr | .manual_n = $nm' <<<"$r")"

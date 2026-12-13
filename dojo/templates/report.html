@@ -179,12 +179,12 @@ async function loadRecent() {
 
 const STATUS = {
   queued: ["Being checked", "wait"], checking: ["Being checked", "wait"], waiting: ["Waiting for the admin", "wait"],
-  replacing: ["Being replaced", "wait"], replaced: ["Replaced", "ok"], manual: ["Admin told", "wait"], dismissed: ["Kept", ""],
+  replacing: ["Being replaced", "wait"], no_language: ["No copy with the language yet", ""], replaced: ["Replaced", "ok"], manual: ["Admin told", "wait"], dismissed: ["Kept", ""],
   gone: ["Already replaced", "ok"], limit: ["Too many reports today", ""], limit_replace: ["Replacements used up today", ""], failed: ["Try again", "bad"],
 };
 function chip(r) {
   if (r.status === "done") {
-    const v = { damaged: ["Damaged", "bad"], fine: ["File is fine", "ok"], language_missing: ["Language missing", "bad"],
+    const v = { damaged: ["Damaged", "bad"], fine: ["File is fine", "ok"], language_missing: ["Language missing", "bad"], language_none: ["No copy with the language yet", ""],
       language_ok: ["Language is there", "ok"], unknown: ["Couldn't check", ""] }[r.verdict] || ["Checked", ""];
     return `<span class="chip ${v[1]}">${v[0]}</span>`;
   }
@@ -246,6 +246,8 @@ function says(f, lang) {
     length_off: (() => { const [a, b] = String(d).split("/"); return `This file runs ${a} minutes, but it should run about ${b}. That fits a wrong file.`; })(),
     length_ok: (() => { const [a] = String(d).split("/"); return `This file's length (${a} minutes) is about right.`; })(),
     no_language_set: "This server has no preferred language.",
+    lang_release_found: `The server found ${d === "1" ? "a copy" : `${d} copies`} with ${lang} audio to replace it with.`,
+    lang_release_none: `Right now there is no copy with ${lang} audio anywhere, so replacing it wouldn't help.`,
   }[f.code] || "";
 }
 
@@ -256,11 +258,11 @@ function renderResult(r) {
     return head + `<div class="verdict"><h3><span class="spin"></span>Looking into it…</h3><p class="small">The server reads the file and its logs. This takes up to a minute; you can leave this page and come back.</p></div>`;
   }
   const f = r.findings || [], lang = (f.find(x => x.code === "wanted") || {}).detail || S.lang;
-  const facts = f.map(x => says(x, lang)).filter(Boolean);
+  const facts = f.filter(x => !(r.status === "no_language" && x.code === "lang_release_found")).map(x => says(x, lang)).filter(Boolean);
   const list = facts.length ? `<ul>${facts.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : "";
   let cls = "", h = "", p = "", act = "";
   const statusMsg = {
-    replacing: ["wait", "<span class=\"spin\"></span>Replacing it…", "One moment."],
+    replacing: ["wait", "<span class=\"spin\"></span>Replacing it…", "This can take a few minutes: you can leave this page and come back."],
     replaced: ["ok", r.scope === "season" ? `A new copy of season ${r.season} is on its way` : r.scope === "series" ? "A new copy of the whole series is on its way" : "A new copy is on its way",
       (r.scope === "season" || r.scope === "series"
         ? `${r.replaced_n === 1 ? "1 episode was" : `${r.replaced_n} episodes were`} removed and ${r.replaced_n === 1 ? "is" : "are"} being fetched again from another release.${r.manual_n ? ` ${r.manual_n === 1 ? "1 more" : `${r.manual_n} more`} the admin has to pick by hand; they were told.` : ""}`
@@ -270,22 +272,26 @@ function renderResult(r) {
     dismissed: ["", "The admin kept this copy", "They checked it and found it's the right one."],
     limit: ["", "That's a lot of reports today", "Try again tomorrow."],
     limit_replace: ["", "Today's replacements are used up", "Try again tomorrow, or wait for the admin."],
+    no_language: ["", `No copy with ${lang} audio yet`, `Nothing was replaced: there is no copy with ${lang} audio ${r.scope === "season" || r.scope === "series" ? "for this season " : ""}to take its place yet. The server takes one on its own as soon as it shows up.`],
     failed: ["bad", "Replacing didn't work", "The server couldn't reach the app that fetches copies. Try again in a few minutes."],
     waiting: ["wait", "Sent to the admin", "Whether it's the right movie or episode takes a person to tell. The admin was told and replaces it if it's wrong."],
   }[r.status];
   if (statusMsg) {
     [cls, h, p] = statusMsg;
     if (r.status === "failed") act = replaceBox(r, "Try again", "primary");
+    else if (r.status === "no_language") act = `<div class="actions"><button class="btn" data-again="1">Look again</button></div>`;
     else if (r.status === "waiting") act = replaceBox(r, "Replace it now", "", "Don't want to wait for the admin? You can have it replaced right away.");
   } else {
     ({
       damaged: () => { cls = "bad"; h = "This copy is damaged"; p = "It isn't your device or your connection. Replace it and the server fetches another copy."; },
       fine: () => { cls = "ok"; h = "The file looks fine"; p = "The problem is more likely on the way to you: the device, the app or the connection. Try playing it again, if you can on another device. If it stops again at the same spot, report it again."; },
       language_missing: () => { cls = "bad"; h = `There's no ${lang} audio`; p = "Replace it and the server looks for a copy with it."; },
+      language_none: () => { cls = ""; h = `There's no ${lang} audio, and no copy with it yet`; p = "The server takes a copy with it on its own as soon as one shows up. You can look again later."; },
       language_ok: () => { cls = "ok"; h = `The ${lang} audio is there`; p = "While it plays, open the player's audio menu (often a speech bubble or ⋯) and pick it."; },
       unknown: () => { cls = ""; h = "Couldn't check it right now"; p = "Try again in a few minutes."; },
     }[r.verdict] || (() => { h = "Checked"; }))();
     if (r.replaceable) act = replaceBox(r, "Replace it", "primary");
+    else if (r.verdict === "language_none") act = `<div class="actions"><button class="btn" data-again="1">Look again</button></div>`;
     else act = (r.verdict === "unknown" ? `<div class="actions"><button class="btn" data-again="1">Check again</button></div>` : "")
       + replaceBox(r, "Replace anyway", "", "Sure it's broken? The check can't catch everything. Replace it anyway and the server fetches another copy.");
   }
@@ -308,12 +314,18 @@ const scopeHint = k => ({ episode: "Only the episode you reported gets a new cop
   season: "Pick this when other episodes of the season have the same problem: every episode of the season gets a new copy, usually from one new season pack.",
   series: "Every episode of every season gets a new copy. Until they arrive, the series can't be played." }[k]);
 
+// S.pressed: the Replace press the page waits on. The host takes the request a moment before it
+// writes "replacing", and the report must not show its Replace button again in that moment.
 async function follow(id, tries = 0) {
   show("result");
-  if (!tries) S.scope = "episode";
+  if (S.poll) { clearTimeout(S.poll); S.poll = null; }
+  if (!tries && !(S.pressed && S.pressed.id === id)) { S.scope = "episode"; S.pressed = null; }
   let r;
   try { r = (await api(`/api/report/${id}`)).report; }
   catch (e) { $("#res").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const p = S.pressed && S.pressed.id === id ? S.pressed : null;
+  if (p && ["done", "waiting", "failed"].includes(r.status) && (r.replacing_at || null) === p.before && Date.now() - p.at < 60000) r = { ...r, status: "replacing" };
+  else if (p && r.status !== "replacing") S.pressed = null;
   S.last = r;
   $("#res").innerHTML = renderResult(r);
   if (["queued", "checking", "replacing"].includes(r.status) && tries < 120) S.poll = setTimeout(() => follow(id, tries + 1), tries < 20 ? 2000 : 5000);
@@ -344,7 +356,8 @@ document.addEventListener("click", async e => {
   }
   if (t.dataset.replace) {
     t.disabled = true;
-    try { await api(`/api/report/${t.dataset.replace}/replace`, { scope: S.scope }); S.scope = "episode"; follow(t.dataset.replace); }
+    const id = t.dataset.replace, before = S.last && S.last.id === id ? (S.last.replacing_at || null) : null;
+    try { await api(`/api/report/${id}/replace`, { scope: S.scope }); S.pressed = { id, before, at: Date.now() }; follow(id); }
     catch (err) { $("#rerr").textContent = err.message; t.disabled = false; }
     return;
   }

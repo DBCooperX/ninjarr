@@ -125,8 +125,8 @@ def cutcheck_entries(days=7):
 
 
 REPORT_KINDS = ("stops", "language", "wrong")
-REPORT_STATUS = ("checking", "done", "waiting", "replaced", "manual", "dismissed", "gone", "limit", "limit_replace", "failed")
-REPORT_VERDICTS = ("damaged", "fine", "language_missing", "language_ok", "ask_admin", "unknown")
+REPORT_STATUS = ("checking", "done", "waiting", "replaced", "manual", "dismissed", "gone", "limit", "limit_replace", "failed", "replacing", "no_language")
+REPORT_VERDICTS = ("damaged", "fine", "language_missing", "language_none", "language_ok", "ask_admin", "unknown")
 
 
 def viewer_reports(days=30):
