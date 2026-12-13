@@ -9,6 +9,22 @@ index c4bcf03..8d23f14 100644
 +        Layout::Join(parts) => json!({ "join": parts.iter().map(layout_json).collect::<Vec<_>>() }),
      }
  }
+diff --git a/crates/usenet-engine/src/releases.rs b/crates/usenet-engine/src/releases.rs
+index c7e32cb..9f47daa 100644
+--- a/crates/usenet-engine/src/releases.rs
++++ b/crates/usenet-engine/src/releases.rs
+@@ -16,8 +16,9 @@ use usenet::import::{Discs, Listing};
+ use usenet::nzb::{ContentHash, Nzb};
+ use usenet::read::{Release, Saved};
+ 
+-/// Records of another version are imported again from their NZB.
+-const VERSION: u32 = 1;
++/// Records of another version are imported again from their NZB. 2: ninjarr's fix for files
++/// in a split archive inside an encrypted one; records from before it hold the wrong layout.
++const VERSION: u32 = 2;
+ 
+ pub(crate) struct Releases {
+     dir: PathBuf,
 diff --git a/crates/usenet/src/import/grouping.rs b/crates/usenet/src/import/grouping.rs
 index 111c218..70e3972 100644
 --- a/crates/usenet/src/import/grouping.rs
