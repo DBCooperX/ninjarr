@@ -7,7 +7,7 @@
 # AIOStreams logs it when it serves such a spot, with the file's size (not its name). ninjarr reads
 # that log every 5 minutes (from host-status) and puts each file that broke on a list. A log line
 # alone isn't proof (a fetch that failed once looks the same, and AIOStreams' own engine had a fault
-# that made good releases break: fixed in 2.3.0, see lib/enginefix.sh), so every file on the list is
+# that made good releases break, see lib/enginefix.sh), so every file on the list is
 # then read once from start to end through Emby's own ffmpeg, in the background, one file at a time
 # and only while nobody watches. Only a file that breaks there too is replaced on its own: its
 # release is marked failed in Sonarr/Radarr (which blocklists it), the file leaves the library and
@@ -22,8 +22,7 @@
 # .state/cutcheck.verified at<TAB>fine|replaced|manual|damaged|unclear<TAB>file<TAB>seconds   (30 days, for Dojo)
 # .state/cutcheck.checked  at<TAB>ok|replaced|manual<TAB>path<TAB>target   (settled files, 30 days)
 # .state/cutcheck.failed   app grabId at   (grabs marked failed, so a season pack is marked once; 90 days)
-# .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file<TAB>playback|report|you   (for Dojo, 30 days;
-#                          older rows also say fullread, or nothing: ninjarr's quick read, removed in 2.4.0)
+# .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file<TAB>playback|report|you   (for Dojo, 30 days)
 # .state/cutcheck.paused   why nothing is replaced on its own now: off | engine (no file: it is)
 # .state/cutcheck.logat    up to when AIOStreams' log was read for zeros
 # .state/cutcheck.breaks   epoch<TAB>size<TAB>offset   (AIOStreams' "lost the structure" lines, 15 minutes)
@@ -85,7 +84,7 @@ cut_log() {
 
 # cut_replaced_today — releases ninjarr replaced on its own in 24 h (a viewer's or your Replace doesn't count)
 cut_replaced_today() {
-  awk -F'\t' -v c="$(( $(date +%s) - 86400 ))" '$1 >= c && $3 == "replaced" && ($6 == "playback" || $6 == "fullread") && !seen[$4]++' \
+  awk -F'\t' -v c="$(( $(date +%s) - 86400 ))" '$1 >= c && $3 == "replaced" && $6 == "playback" && !seen[$4]++' \
     "$ROOT/.state/cutcheck.tsv" 2>/dev/null | wc -l
 }
 
@@ -497,27 +496,13 @@ cut_breaks() {
   rm -f "$f.tmp"
 }
 
-# cut_upgrade — once, from 2.4.0 on: the quick read's state goes (its suspects and its list). A file
-# it listed that the full read found damaged stays on the list.
-cut_upgrade() {
-  local s="$ROOT/.state" vf="$ROOT/.state/cutcheck.verify" rev="$ROOT/.state/cutcheck.review"
-  [[ -f "$s/cutcheck.v2" ]] && return 0
-  rm -f "$s/cutcheck.suspect" "$s/cutcheck.days" "$s/cutcheck.json" "$s/cutcheck.holes"
-  if [[ -s "$rev" ]]; then
-    touch "$vf"
-    awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] { if ($2 == "damaged") d[$1] = 1; next }
-      NF == 4 && ($2 in d) { print $0, "fullread" } NF >= 5' "$vf" "$rev" >"$rev.tmp" && mv -f "$rev.tmp" "$rev"
-  fi
-  : >"$s/cutcheck.v2"
-}
-
 # cut_housekeeping — settled files and marked grabs don't pile up forever
 cut_housekeeping() {
   local now f; now=$(date +%s)
   f="$ROOT/.state/cutcheck.checked"
   [[ -f "$f" ]] && awk -F'\t' -v c=$(( now - 30 * 86400 )) '$1 >= c' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
   f="$ROOT/.state/cutcheck.failed"
-  [[ -f "$f" ]] && awk -v c=$(( now - 90 * 86400 )) -v now="$now" 'NF == 2 { print $0, now; next } $3 >= c' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+  [[ -f "$f" ]] && awk -v c=$(( now - 90 * 86400 )) '$3 >= c' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
   return 0
 }
 
@@ -527,7 +512,6 @@ cutcheck() {
   [[ -n "${SONARR_API_KEY:-}${RADARR_API_KEY:-}" ]] || return 0
   [[ -d "$NINJARR_DATA/stream/aiostreams/usenet" ]] || return 0     # AIOStreams' library isn't mounted
   mkdir -p "$ROOT/.state"
-  cut_upgrade || true
   cut_housekeeping || true
   cut_review_prune || true
   cut_holes || true

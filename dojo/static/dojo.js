@@ -624,10 +624,10 @@ async function pageLibrary() {
   S.timers.forEach(clearInterval); S.timers = [];
   el.innerHTML = head() + `<div class="sk-stack">${sk(80)}${sk(24, "24%")}${sk(220)}</div>`; bindHead();
   const load = async () => {
-    const [T, d, bl] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`).catch(() => null), api("/api/blocklisted").catch(() => null)]);
+    const [T, d] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`).catch(() => null)]);
     if (S.page !== "library") return;
-    const html = libraryPage(d, T, win, bl && bl.items);
-    stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el); bindActions(el, load); bindCharts(el); bindAllow(el, load);
+    const html = libraryPage(d, T, win);
+    stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el); bindActions(el, load); bindCharts(el);
     el.querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { S.lf = b.dataset.lf; load(); });
     const more = $("#ledmore", el); if (more) more.onclick = () => { S.ledAll = true; load(); };
   };
@@ -643,11 +643,11 @@ function fixedRows(fc) {
       what: r.state === "done" ? `<span class="tag2 ok">Replaced</span>` : r.state === "failed" ? `<span class="tag2 meh">Couldn't be replaced</span>` : `<span class="tag2">Finding another copy</span>`,
       stuck: r.state === "failed" });
   for (const e of fc.events || []) {
-    const by = { playback: "Playback", report: "Viewer report", fullread: "Quick read, then full read", you: "You" }[e.by] || "Quick read";
+    const by = { playback: "Playback, then full read", report: "Viewer report", you: "You" }[e.by];
     const r = rows.find(x => x.by === by && x.name === e.title && x.kind === e.state && Math.abs(x.at - e.at) < day);
     if (r) { r.files.push(e.file); continue; }
     rows.push({ at: e.at, name: e.title, files: [e.file], kind: e.state, by,
-      why: { playback: "Broke while playing", report: "Checked and confirmed", fullread: "Broke when read from start to end", you: "Replaced from Needs you" }[e.by] || "Stopped early",
+      why: { playback: "Broke while playing", report: "Checked and confirmed", you: "Replaced from Needs you" }[e.by],
       what: e.state === "replaced" ? `<span class="tag2 ok">Replaced</span>` : `<span class="tag2 meh" title="${App(e.app)} has no record of grabbing it; pick another release there with Interactive Search">Pick another in ${App(e.app)}</span>`,
       stuck: e.state !== "replaced" });
   }
@@ -666,7 +666,7 @@ function reportResult(r) {
     || plain({ damaged: "Damaged, kept", fine: "File is fine, kept", language_missing: "No language, kept", language_none: "No copy with the language yet, kept", language_ok: "Language is there", unknown: "Couldn't tell" }[r.verdict] || "–");
 }
 
-function libraryPage(d, T, win, blocked) {
+function libraryPage(d, T, win) {
   if (!d || !d.flow) return `<div class="empty"><h3>Couldn't collect the numbers</h3><p>One of the apps isn't answering. Home shows which.</p></div>`;
   const f = d.flow, L = d.library, H = d.healing, fc = T.fc;
   const span = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[win];
@@ -733,7 +733,6 @@ function libraryPage(d, T, win, blocked) {
     ${d.indexers.length ? indexersFold(d, pctTxt) : ""}
     ${healing}
     ${fc ? checksFold(fc, P, broken) : ""}
-    ${blockFold(blocked)}
     </div>${ltNote}`;
 }
 
@@ -772,26 +771,6 @@ function checksFold(d, P, broken) {
     </div>
     ${verified.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>File</th><th>Result</th><th>Took</th></tr></thead><tbody>
       ${verified.map(v => `<tr><td class="muted">${esc(when(v.at))}</td><td title="${esc(v.file)}">${esc(v.title)}<div class="muted small">${esc(v.file)}</div></td><td>${RESULT[v.result]}</td><td class="muted">${v.seconds >= 60 ? `${Math.round(v.seconds / 60)} min` : `${v.seconds} s`}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
-}
-
-// releases marked failed by hand or by ninjarr's Replace, still on Sonarr's or Radarr's blocklist
-function blockFold(items) {
-  if (!items || !items.length) return "";
-  const App = x => x === "radarr" ? "Radarr" : "Sonarr";
-  return fold("lib.blocked", "Releases turned down", `${plural(items.length, "release")} marked damaged and kept from being taken again`, `
-    <p class="lead-s">Releases marked as failed, by ninjarr or by hand. Sonarr and Radarr never take them again. Until ninjarr 2.3.0, a fault in AIOStreams' engine made some good releases break at every join (often German 2160p ones packed in an encrypted 7z), so some of these may be fine. Allow again lets Sonarr or Radarr take one again; it doesn't download anything now.</p>
-    <div class="panel"><ul class="list">
-      ${items.map(r => `<li><span style="min-width:0;overflow-wrap:anywhere">${esc(r.name)}<div class="small muted">${App(r.app)} · turned down ${r.at ? esc(when(r.at)) : "–"}</div></span>
-        <button class="btn small" data-allow="${esc(r.app)}/${r.id}" title="Take it off ${App(r.app)}'s blocklist">Allow again</button></li>`).join("")}
-    </ul></div>`);
-}
-function bindAllow(el, reload) {
-  el.querySelectorAll("[data-allow]").forEach(b => b.onclick = async () => {
-    b.disabled = true;
-    const r = await api(`/api/blocklisted/${b.dataset.allow}/allow`, { method: "POST" }).catch(() => ({ ok: false }));
-    toast(r.message || (r.ok ? "Done." : "That didn't work."), r.ok ? "ok" : "fail");
-    if (r.ok) reload(); else b.disabled = false;
-  });
 }
 
 // ───────────────────────── Watching: who watched what, and does it play well?

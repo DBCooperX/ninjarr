@@ -117,7 +117,7 @@ Some copies on usenet are damaged: they skip, stop early or jump to the end. nin
 
 One kind of "damage" isn't damage at all. When an encrypted 7z holds a split RAR (common for German 2160p releases), AIOStreams' usenet engine (up to at least v1.2.10) reads the first RAR part again after every join, so the film breaks every few hundred MB. Until AIOStreams fixes it, ninjarr builds AIOStreams with a corrected engine (`engine-fix/`, a few minutes once per AIOStreams version) and goes back to AIOStreams' own image as soon as a release no longer has the bug. The fixed engine imports each release it had saved once more, so files already in the library are fixed too. `ENGINE_FIX='no'` turns that off.
 
-Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away. Releases marked damaged stay on Sonarr's or Radarr's blocklist; Library → *Releases turned down* lists them, with *Allow again* for one that was fine after all.
+Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away.
 
 Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
 

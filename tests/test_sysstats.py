@@ -16,8 +16,8 @@ def mem_row(t, mb, rx):
 def test_reads_old_and_new_system_lines(tmp_path):
     t = time.time()
     system_rows(tmp_path / "system.tsv", [
-        [t - 600, 5, 9000, 0, 0, 0, 50000, 200000, 0, 10, 20],             # before 1.6.0: 11 columns
-        [t - 300, 6, 9000, 0, 0, 0, 80000, 200000, 0, 30, 40, 30000],      # 1.6.0: Emby's conversion files
+        [t - 600, 5, 9000, 0, 0, 0, 50000, 200000, 0, 10, 20],             # a line cut short
+        [t - 300, 6, 9000, 0, 0, 0, 80000, 200000, 0, 30, 40, 30000],      # a whole line
     ])
     rows = sysstats.read_system(tmp_path)
     assert rows[0]["conv"] is None and rows[1]["conv"] == 30000

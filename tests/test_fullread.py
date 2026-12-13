@@ -83,7 +83,7 @@ def test_over_the_daily_limit_damage_waits_for_you(tmp_path):
     data, link = setup(tmp_path, "broken 12")
     now = int(time.time())
     (tmp_path / ".state" / "cutcheck.tsv").write_text(
-        "".join(f"{now - 60}\tsonarr\treplaced\tOther{i}\tx.mkv\tfullread\n" for i in range(10)))
+        "".join(f"{now - 60}\tsonarr\treplaced\tOther{i}\tx.mkv\tplayback\n" for i in range(10)))
     run(tmp_path, data)
     assert not (tmp_path / "replaced").exists()
     assert "aaaaaaaaaaaa" in state(tmp_path, "cutcheck.review")
@@ -134,24 +134,10 @@ def test_queue_adds_a_file_once(tmp_path):
     assert len(rows) == 1 and rows[0][2:] == [str(link), "/mnt/aiostreams/usenet/by-id/abc/e01.mkv", "zeros"]
 
 
-def test_upgrade_drops_the_quick_reads_list_but_keeps_confirmed_damage(tmp_path):
-    data, link = setup(tmp_path, "ok")
-    s = tmp_path / ".state"
-    now = int(time.time())
-    (s / "cutcheck.review").write_text(
-        f"{now}\taaaaaaaaaaaa\t{link}\t/t/a\n{now}\tbbbbbbbbbbbb\t{link}\t/t/b\n{now}\tcccccccccccc\t{link}\t/t/c\tbreaks\n")
-    (s / "cutcheck.verify").write_text(f"bbbbbbbbbbbb\tdamaged\t{now}\tzeros\n")
-    (s / "cutcheck.suspect").write_text(f"{now}\t{link}\n")
-    run(tmp_path, data, "cut_upgrade; cut_upgrade")
-    ids = [r.split("\t")[1] for r in state(tmp_path, "cutcheck.review").splitlines()]
-    assert ids == ["bbbbbbbbbbbb", "cccccccccccc"]
-    assert not (s / "cutcheck.suspect").exists()
-
-
-def test_old_failed_grabs_are_dated_then_dropped_after_90_days(tmp_path):
+def test_failed_grabs_are_dropped_after_90_days(tmp_path):
     data, link = setup(tmp_path, "ok")
     old = int(time.time()) - 91 * 86400
-    (tmp_path / ".state" / "cutcheck.failed").write_text(f"sonarr 12\nradarr 7 {old}\n")
+    (tmp_path / ".state" / "cutcheck.failed").write_text(f"sonarr 12 {int(time.time())}\nradarr 7 {old}\n")
     run(tmp_path, data, "cut_housekeeping")
-    rows = state(tmp_path, "cutcheck.failed").split()
-    assert rows[:2] == ["sonarr", "12"] and len(rows) == 3
+    assert state(tmp_path, "cutcheck.failed").split()[:2] == ["sonarr", "12"]
+    assert "radarr" not in state(tmp_path, "cutcheck.failed")

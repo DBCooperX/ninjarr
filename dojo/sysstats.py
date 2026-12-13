@@ -78,8 +78,8 @@ def _parse_system(lines):
 
 def read_system(state, since=0):
     """.state/system.tsv: time, CPU %, memory available MB, swap used MB, % of time waiting for
-    memory (some apps / all apps), disk used / size MB, DNS pile-ups, network bytes in / out, and
-    (since 1.6.0) MB of Emby's conversion files."""
+    memory (some apps / all apps), disk used / size MB, DNS pile-ups, network bytes in / out, MB of
+    Emby's conversion files."""
     return [r for r in _rows(state / "system.tsv", _parse_system) or [] if r["t"] >= since]
 
 
@@ -100,7 +100,7 @@ def _parse_memory(lines):
 
 
 def read_memory(state, since=0):
-    """.state/memory.tsv: time, app, MB, and (since 1.0.3) CPU %, network in / out MB since the app started."""
+    """.state/memory.tsv: time, app, MB, and CPU %, network in / out MB since the app started."""
     by = defaultdict(list)
     for app, rs in (_rows(state / "memory.tsv", _parse_memory) or {}).items():
         kept = [r for r in rs if r["t"] >= since]
@@ -419,7 +419,7 @@ def checks(state, hs, check):
 
 
 def conversion_mb(state):
-    """Emby's conversion files at the last reading, in MB (None before 1.6.0's readings)."""
+    """Emby's conversion files at the last reading, in MB (None without a reading)."""
     rows = read_system(state, time.time() - 3600)
     return rows[-1]["conv"] if rows else None
 

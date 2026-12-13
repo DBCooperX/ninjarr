@@ -90,7 +90,7 @@ def build_story(grp, kind, arr_history, requests, cut, reports, plays, ts, limit
             "deleted": ("File removed", f"{app} · {h.get('sourceTitle', '')}", "info"),
         }[k]
         ev.append({"t": ts(h.get("date")), "tone": tone, "ep": ep, "what": what, "sub": sub})
-    by_words = {"read": "the quick read", "playback": "playback", "report": "a viewer's report", "fullread": "a full read", "you": "you"}
+    by_words = {"playback": "playback and a full read", "report": "a viewer's report", "you": "you"}
     for c in cut or []:
         m = SXXEYY.search(c.get("file") or "")
         ep = ep_label(*m.groups()) if m else ""

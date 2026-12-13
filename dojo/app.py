@@ -827,49 +827,6 @@ def replace_paused():
     return p if p in ("off", "engine") else None
 
 
-# Releases marked failed by hand (ninjarr's Replace does the same: lib/cutcheck.sh cut_replace), as
-# Sonarr and Radarr keep them on their blocklist. Until ninjarr 2.3.0 a fault in AIOStreams' engine
-# made some good releases break, so some of these were fine: "Allow again" takes one off the list.
-BLOCK_MANUAL = "Manually marked as failed"
-
-
-def blocklisted(env):
-    out = []
-    for app_name in ("sonarr", "radarr"):
-        d = get_json(app_name, "/api/v3/blocklist?page=1&pageSize=1000&sortKey=date&sortDirection=descending", env, {}) or {}
-        recs = d.get("records") if isinstance(d, dict) else None
-        for r in recs if isinstance(recs, list) else []:
-            if not isinstance(r, dict) or r.get("message") != BLOCK_MANUAL or not isinstance(r.get("id"), int):
-                continue
-            try:
-                at = int(datetime.fromisoformat(str(r.get("date", "")).replace("Z", "+00:00")).timestamp())
-            except ValueError:
-                at = 0
-            out.append({"app": app_name, "id": r["id"], "name": str(r.get("sourceTitle") or "")[:300], "at": at})
-    return sorted(out, key=lambda r: -r["at"])
-
-
-@app.get("/api/blocklisted")
-def api_blocklisted():
-    return jsonify(items=blocklisted(env_read()))
-
-
-@app.post("/api/blocklisted/<app_name>/<int:bid>/allow")
-def api_blocklisted_allow(app_name, bid):
-    if app_name not in ("sonarr", "radarr"):
-        abort(404)
-    env = env_read()
-    if not any(r["app"] == app_name and r["id"] == bid for r in blocklisted(env)):
-        return jsonify(ok=False, message="It isn't on the list any more."), 404
-    try:
-        r = call(app_name, f"/api/v3/blocklist/{bid}", env, "DELETE")
-    except requests.RequestException:
-        return jsonify(ok=False, message=f"{app_name.capitalize()} isn't answering."), 502
-    if not r.ok:
-        return jsonify(ok=False, message=f"{app_name.capitalize()} said no ({r.status_code})."), 502
-    return jsonify(ok=True, message=f"{app_name.capitalize()} may take that release again.")
-
-
 @app.get("/api/reports/<rid>/details")
 def api_report_details(rid):
     """Stats → Files → "Copy details": every app's logs on a viewer's report (lib/debug.sh), already
@@ -1379,33 +1336,18 @@ def aio_get(path, env):
 def aio_library(env, statuses, sort="added", cap=5000):
     """The releases Sonarr/Radarr took from AIOStreams in these statuses (available, degraded,
     failed), as AIOStreams' own entries: nzbHash, name, status, nzoId, nzbUrl, addedAt. None when
-    AIOStreams doesn't answer. 2.39 moved the list to /engine/library (200 a page, its states
-    renamed: available → ready); older versions answer at /usenet/library."""
+    AIOStreams doesn't answer. 200 a page; AIOStreams calls "available" "ready"."""
     state = {"available": "ready"}
     out, offset = [], 0
     while offset < cap:
         d = aio_get(f"/engine/library?kind=usenet&origins=arr&states={','.join(state.get(x, x) for x in statuses)}"
                     f"&sort={sort}&limit=200&offset={offset}", env)
         if d is None:
-            if offset:
-                return None
-            break
+            return None
         items = d.get("items") or []
         out += [i.get("usenet") or {} for i in items]
         offset += len(items)
         if not items or offset >= (d.get("total") or 0):
-            return out
-    if offset:
-        return out
-    out, offset = [], 0      # AIOStreams before 2.39
-    while offset < cap:
-        d = aio_get(f"/usenet/library?origin=sabnzbd&statuses={','.join(statuses)}&sort={sort}&limit=500&offset={offset}", env)
-        if d is None:
-            return None
-        entries = d.get("entries") or []
-        out += entries
-        offset += len(entries)
-        if not entries or offset >= (d.get("total") or 0):
             break
     return out
 
