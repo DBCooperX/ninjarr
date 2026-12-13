@@ -43,11 +43,14 @@ dbg_split() {
 # dbg_resolve NAME EMBY SONARR RADARR [FOLDER…] — every name the title goes by, one per line: the
 # Sonarr series, Radarr movie and Emby item whose name (title, alternate or original title) is NAME
 # or one of the library FOLDERs, and those that share an id with them (the TVDB, TMDB or IMDb id),
-# so a German name in Emby leads to the English one in Sonarr and the other way round. Pure (jq).
+# so a German name in Emby leads to the English one in Sonarr and the other way round. EMBY, SONARR
+# and RADARR are files with each app's answer (a missing or empty one is skipped): read from files,
+# as a big library's list is too long to pass as an argument. Pure (jq).
 dbg_resolve() {
-  local name=$1 emby=$2 sonarr=$3 radarr=$4; shift 4
-  jq -rn --arg name "$name" --argjson emby "${emby:-null}" --argjson sonarr "${sonarr:-null}" \
-     --argjson radarr "${radarr:-null}" --args '
+  local name=$1 emby=$2 sonarr=$3 radarr=$4 f; shift 4
+  for f in emby sonarr radarr; do jq -e . "${!f}" >/dev/null 2>&1 || printf -v "$f" /dev/null; done
+  jq -rn --arg name "$name" --slurpfile emby "$emby" --slurpfile sonarr "$sonarr" --slurpfile radarr "$radarr" --args '
+    ($emby[0] // null) as $emby | ($sonarr[0] // null) as $sonarr | ($radarr[0] // null) as $radarr |
     def norm: gsub("[äÄ]"; "ae") | gsub("[öÖ]"; "oe") | gsub("[üÜ]"; "ue") | gsub("ß"; "ss")
               | ascii_downcase | gsub("[^a-z0-9]"; "");
     def bare: sub("\\s*\\(\\d{4}\\)\\s*$"; "");          # "Film (2016)" → "Film"
@@ -71,9 +74,10 @@ dbg_resolve() {
     | [($hit1 + $hit3)[] | .names[] | bare] | unique_by(norm) | .[] | select(norm | length >= 2)' "$@"
 }
 
-# dbg_names TEXT — every other name the title goes by (dbg_resolve), from the apps and the library
+# dbg_names TEXT — every other name the title goes by (dbg_resolve), from the apps and the library.
+# Never fails: a source that doesn't answer is left out.
 dbg_names() {
-  local name rest pat dir emby="" sonarr="" radarr="" folders=()
+  local name rest pat dir f tmp folders=()
   IFS=$'\t' read -r name rest < <(dbg_split "$1")
   [[ -n "$(dbg_pattern "$name")" ]] || return 0
   pat=$(dbg_pattern "$1")
@@ -81,19 +85,24 @@ dbg_names() {
   for dir in "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies"; do
     [[ -d "$dir" ]] || continue
     while IFS= read -r f; do folders+=("$f"); done < <(find "$dir" -mindepth 2 -type l -printf '%P\t%l\n' 2>/dev/null \
-      | grep -iE -- "$pat" | cut -f1 | cut -d/ -f1 | sort -u | head -n 3)
+      | grep -iE -- "$pat" | cut -f1 | cut -d/ -f1 | sort -u | head -n 3 || true)
   done
-  [[ -n "${EMBY_API_KEY:-}" ]] && emby=$(curl -sS --max-time 20 -H "X-Emby-Token: $EMBY_API_KEY" \
-    "${EMBY:-http://localhost:8096/emby}/Items?Recursive=true&IncludeItemTypes=Series,Movie&Fields=ProviderIds,OriginalTitle" 2>/dev/null)
-  [[ -n "${SONARR_API_KEY:-}" ]] && sonarr=$(curl -sS --max-time 20 -H "X-Api-Key: $SONARR_API_KEY" "http://localhost:8989/api/v3/series" 2>/dev/null)
-  [[ -n "${RADARR_API_KEY:-}" ]] && radarr=$(curl -sS --max-time 20 -H "X-Api-Key: $RADARR_API_KEY" "http://localhost:7878/api/v3/movie" 2>/dev/null)
-  jq -e . >/dev/null 2>&1 <<<"$emby" || emby=null
-  jq -e . >/dev/null 2>&1 <<<"$sonarr" || sonarr=null
-  jq -e . >/dev/null 2>&1 <<<"$radarr" || radarr=null
+  tmp=$(mktemp -d) || return 0
+  if [[ -n "${EMBY_API_KEY:-}" ]]; then
+    curl -sS --max-time 20 -o "$tmp/emby" -H "X-Emby-Token: $EMBY_API_KEY" \
+      "${EMBY:-http://localhost:8096/emby}/Items?Recursive=true&IncludeItemTypes=Series,Movie&Fields=ProviderIds,OriginalTitle" 2>/dev/null || true
+  fi
+  if [[ -n "${SONARR_API_KEY:-}" ]]; then
+    curl -sS --max-time 20 -o "$tmp/sonarr" -H "X-Api-Key: $SONARR_API_KEY" "http://localhost:8989/api/v3/series" 2>/dev/null || true
+  fi
+  if [[ -n "${RADARR_API_KEY:-}" ]]; then
+    curl -sS --max-time 20 -o "$tmp/radarr" -H "X-Api-Key: $RADARR_API_KEY" "http://localhost:7878/api/v3/movie" 2>/dev/null || true
+  fi
   # each name once, and not the one typed
-  { printf '%s\n' "$name"; dbg_resolve "$name" "$emby" "$sonarr" "$radarr" "${folders[@]}"; printf '%s\n' "${folders[@]}"; } \
+  { printf '%s\n' "$name" "${folders[@]}"; dbg_resolve "$name" "$tmp/emby" "$tmp/sonarr" "$tmp/radarr" "${folders[@]}" || true; } \
     | awk 'NF { k = tolower($0); sub(/[[:space:]]*\([0-9][0-9][0-9][0-9]\)[[:space:]]*$/, "", k); gsub(/[^a-z0-9]/, "", k)
                 if (k != "" && !(k in seen)) { seen[k] = 1; if (NR > 1) print } }'
+  rm -rf "$tmp"
 }
 
 # dbg_patterns TEXT [NAME…] — one regex for TEXT and the same episode under each other NAME

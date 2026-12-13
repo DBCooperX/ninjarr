@@ -1,4 +1,5 @@
 """lib/debug.sh: the title pattern and the cleaning that makes its report safe to paste."""
+import json
 import subprocess
 from pathlib import Path
 
@@ -38,9 +39,13 @@ EMBY = ('{"Items":[{"Type":"Series","Name":"Der Herr der Ringe: Die Ringe der Ma
         '{"Type":"Movie","Name":"Der Herr der Ringe: Die Gefährten","ProviderIds":{"Tmdb":"120"}}]}')
 
 
-def resolve(name, *folders):
+def resolve(name, *folders, tmp_path=None):
+    import tempfile
+    d = Path(tempfile.mkdtemp())
+    for k, v in (("emby", EMBY), ("sonarr", SONARR), ("radarr", RADARR)):
+        (d / k).write_text(v)
     args = " ".join(f"'{f}'" for f in folders)
-    return bash(f"dbg_resolve '{name}' '{EMBY}' '{SONARR}' '{RADARR}' {args}").splitlines()
+    return bash(f"dbg_resolve '{name}' '{d}/emby' '{d}/sonarr' '{d}/radarr' {args}").splitlines()
 
 
 def test_a_german_english_or_release_name_finds_every_name_of_the_title():
@@ -51,7 +56,7 @@ def test_a_german_english_or_release_name_finds_every_name_of_the_title():
     assert "The Angry Birds Movie" in resolve("Angry Birds (2016)")
     # a release name: the library folder its link is filed under leads to the rest
     assert "Der Herr der Ringe: Die Ringe der Macht" in resolve("der herr", "The Lord of the Rings - The Rings of Power")
-    assert resolve("Nothing Like It") == [] and bash("dbg_resolve x null null null") == ""
+    assert resolve("Nothing Like It") == [] and bash("dbg_resolve x /nonexistent /dev/null /dev/null") == ""
     # the other Lord of the Rings titles don't come along
     assert not any("Fellowship" in n for n in resolve("The Lord of the Rings The Rings of Power"))
 
@@ -64,3 +69,14 @@ def test_each_name_is_looked_for_with_the_episode():
              "der.herr.der.ringe.die.ringe.der.macht.s03e03.german.dl.2160p-grp.mkv", "Die.Bruecke.S03E03", "Die Brücke S03E03"]
     got = bash(f'grep -ciE -- "{pat}"', "\n".join(names + ["The.Lord.of.the.Rings.The.Rings.of.Power.S03E04"]) + "\n")
     assert got.strip() == str(len(names))
+
+
+def test_a_big_library_and_a_missing_app_still_give_the_names(tmp_path):
+    # Sonarr's list on a real library is hundreds of KB: more than one argument may hold (128 KB)
+    big = [{"title": f"Show {i}", "tvdbId": i + 10, "overview": "x" * 600} for i in range(400)]
+    big.append({"title": "The Lord of the Rings: The Rings of Power", "tvdbId": 367506})
+    (tmp_path / "sonarr").write_text(json.dumps(big))
+    (tmp_path / "emby").write_text(EMBY)
+    (tmp_path / "radarr").write_text("<html>502 Bad Gateway</html>")
+    out = bash(f"set -Eeuo pipefail; dbg_resolve 'Der Herr der Ringe Die Ringe der Macht' '{tmp_path}/emby' '{tmp_path}/sonarr' '{tmp_path}/radarr'")
+    assert "The Lord of the Rings: The Rings of Power" in out.splitlines()
