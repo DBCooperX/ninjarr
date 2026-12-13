@@ -116,6 +116,8 @@ Some copies on usenet are damaged: they skip, stop early or jump to the end. nin
 - **The quick read** reads a little of every file in the background, the way Emby does. A file that looks wrong is then read **whole**, through Emby's own player, one file at a time and only while nobody watches. Damage gets the release replaced; a file that plays through stays. A file that can't be settled waits on Home with *Replace* and *Keep*.
 - **The people who watch** can report a problem themselves (below).
 
+One kind of "damage" isn't damage at all. When an encrypted 7z holds a split RAR (common for German 2160p releases), AIOStreams' usenet engine (up to at least v1.2.10) reads the first RAR part again after every join, so the film breaks every few hundred MB. Until AIOStreams fixes it, ninjarr builds AIOStreams with a corrected engine (`engine-fix/`, a few minutes once per AIOStreams version) and goes back to AIOStreams' own image as soon as a release no longer has the bug. `ENGINE_FIX='no'` turns that off.
+
 Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away.
 
 Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
@@ -271,6 +273,7 @@ So *German 4K* beats *German 1080p*, which beats *English 4K*. An English file i
 bootstrap.sh              entry point: questions → host → containers → wiring → report
 lib/                      the steps (setup, host, wiring, backup, import, updates, doctor, …)
 compose/stack.yml         the containers
+engine-fix/               AIOStreams with a fixed usenet engine, while its own has the split-archive bug
 versions.env              the app versions this release was tested with
 dojo/                     Dojo (Flask, no build step) and the setup's provider and indexer lists
 proxmox/                  create-vm.sh and the new VM's first boot

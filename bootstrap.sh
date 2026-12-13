@@ -26,7 +26,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="2.2.0"
+NINJARR_VERSION="2.3.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -70,6 +70,8 @@ STEP_TOTAL=6
 . "$ROOT/lib/reports.sh"
 # shellcheck source=lib/debug.sh
 . "$ROOT/lib/debug.sh"
+# shellcheck source=lib/enginefix.sh
+. "$ROOT/lib/enginefix.sh"
 
 # only the main shell reports — a failing command inside $( ) is handled where it's called
 trap 'rc=$?; (( BASH_SUBSHELL == 0 )) && printf "\n   %s%s%s stopped at line %s (exit %s) — details in %s\n\n" "$R" "$CROSS" "$X" "$LINENO" "$rc" "$LOG"' ERR

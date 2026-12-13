@@ -1,0 +1,158 @@
+diff --git a/crates/engine/src/usenet/import.rs b/crates/engine/src/usenet/import.rs
+index c4bcf03..8d23f14 100644
+--- a/crates/engine/src/usenet/import.rs
++++ b/crates/engine/src/usenet/import.rs
+@@ -102,5 +102,6 @@ fn layout_json(layout: &Layout) -> Value {
+             "slice": layout_json(parent),
+             "pieces": pieces.iter().map(|p| json!([p.offset, p.len, p.inferred])).collect::<Vec<_>>(),
+         }),
++        Layout::Join(parts) => json!({ "join": parts.iter().map(layout_json).collect::<Vec<_>>() }),
+     }
+ }
+diff --git a/crates/usenet/src/import/grouping.rs b/crates/usenet/src/import/grouping.rs
+index 111c218..70e3972 100644
+--- a/crates/usenet/src/import/grouping.rs
++++ b/crates/usenet/src/import/grouping.rs
+@@ -463,17 +463,17 @@ impl Import {
+             Layout::Pieces(pieces)
+         } else {
+             // Volumes read through decryption (an encrypted archive holding an archive):
+-            // rare enough to read volume by volume.
+-            let parent = &volumes[e.runs[0].member as usize].layout;
+-            Layout::Slice(
+-                Box::new(parent.clone()),
++            // each run is read from its own volume, one after the other.
++            Layout::Join(
+                 e.runs
+                     .iter()
+-                    .map(|r| Piece {
+-                        file: 0,
+-                        offset: r.offset,
+-                        len: r.len,
+-                        inferred: r.inferred,
++                    .map(|r| {
++                        volumes[r.member as usize].layout.slice(&[Piece {
++                            file: 0,
++                            offset: r.offset,
++                            len: r.len,
++                            inferred: r.inferred,
++                        }])
+                     })
+                     .collect(),
+             )
+diff --git a/crates/usenet/src/layout.rs b/crates/usenet/src/layout.rs
+index 0503b09..437420b 100644
+--- a/crates/usenet/src/layout.rs
++++ b/crates/usenet/src/layout.rs
+@@ -12,6 +12,9 @@ pub enum Layout {
+     Decrypt(Box<Decrypt>),
+     /// Runs of a layout that can't be flattened into posted files because it decrypts.
+     Slice(Box<Layout>, Vec<Piece>),
++    /// Layouts read one after the other: a file split over volumes that each decrypt on
++    /// their own (an encrypted archive holding a multi-volume archive).
++    Join(Vec<Layout>),
+ }
+ 
+ /// A run of bytes: of a posted file in `Pieces`, of the parent layout in `Slice`.
+@@ -57,6 +60,7 @@ impl Layout {
+             Layout::Pieces(pieces) => out.extend(pieces.iter().map(|p| p.file)),
+             Layout::Decrypt(d) => d.cipher.collect_files(out),
+             Layout::Slice(parent, _) => parent.collect_files(out),
++            Layout::Join(parts) => parts.iter().for_each(|p| p.collect_files(out)),
+         }
+     }
+ 
+@@ -64,6 +68,7 @@ impl Layout {
+         match self {
+             Layout::Pieces(pieces) | Layout::Slice(_, pieces) => pieces.iter().map(|p| p.len).sum(),
+             Layout::Decrypt(d) => d.size,
++            Layout::Join(parts) => parts.iter().map(Layout::size).sum(),
+         }
+     }
+ 
+@@ -72,6 +77,7 @@ impl Layout {
+             Layout::Pieces(pieces) => pieces.iter().any(|p| p.inferred),
+             Layout::Slice(parent, pieces) => parent.inferred() || pieces.iter().any(|p| p.inferred),
+             Layout::Decrypt(d) => d.cipher.inferred(),
++            Layout::Join(parts) => parts.iter().any(Layout::inferred),
+         }
+     }
+ 
+diff --git a/crates/usenet/src/read.rs b/crates/usenet/src/read.rs
+index 7f8d45d..5d39f1c 100644
+--- a/crates/usenet/src/read.rs
++++ b/crates/usenet/src/read.rs
+@@ -593,7 +593,7 @@ fn guards(layout: &Layout, checks: &[Check]) -> Vec<Guard> {
+             }
+             _ => return Vec::new(),
+         },
+-        Layout::Slice(..) => return Vec::new(),
++        Layout::Slice(..) | Layout::Join(_) => return Vec::new(),
+     };
+     let size = layout.size();
+     let mut out = Vec::new();
+@@ -641,6 +641,16 @@ fn target_range(layout: &Layout, file: u32, from: u64, to: u64) -> Option<(u64,
+             let (a, b) = target_range(parent, file, from, to)?;
+             place(pieces, &|_| Some((a, b)))
+         }
++        Layout::Join(parts) => {
++            let mut base = 0;
++            for part in parts {
++                if let Some((a, b)) = target_range(part, file, from, to) {
++                    return Some((base + a, base + b));
++                }
++                base += part.size();
++            }
++            None
++        }
+         Layout::Decrypt(d) => {
+             let (a, b) = target_range(&d.cipher, file, from, to)?;
+             let skip = match d.crypt {
+@@ -690,5 +700,19 @@ fn posted_runs(layout: &Layout, start: u64, len: u64, out: &mut Vec<(u32, u64, u
+             let from = c0.saturating_sub(16);
+             posted_runs(&d.cipher, from, c1.saturating_sub(from), out);
+         }
++        Layout::Join(parts) => {
++            let mut base = 0;
++            for part in parts {
++                let p_end = base + part.size();
++                if start < p_end && end > base {
++                    let from = start.max(base) - base;
++                    posted_runs(part, from, end.min(p_end) - base - from, out);
++                }
++                base = p_end;
++                if base >= end {
++                    break;
++                }
++            }
++        }
+     }
+ }
+diff --git a/crates/usenet/src/store.rs b/crates/usenet/src/store.rs
+index 8ef8bc2..4b33084 100644
+--- a/crates/usenet/src/store.rs
++++ b/crates/usenet/src/store.rs
+@@ -414,6 +414,23 @@ impl Store {
+                 Ok(join(out))
+             }
+             Layout::Decrypt(d) => self.read_decrypted(d, start, end - start, keys).map(Cow::Owned),
++            Layout::Join(parts) => {
++                let mut out: Vec<Cow<[u8]>> = Vec::new();
++                let mut base = 0;
++                for part in parts {
++                    let p_end = base + part.size();
++                    if start < p_end && end > base {
++                        let from = start.max(base);
++                        let to = end.min(p_end);
++                        out.push(self.read(part, from - base, to - from, keys)?);
++                    }
++                    base = p_end;
++                    if base >= end {
++                        break;
++                    }
++                }
++                Ok(join(out))
++            }
+         }
+     }
+ 
