@@ -25,7 +25,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="2.4.2"
+NINJARR_VERSION="2.5.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -71,6 +71,8 @@ STEP_TOTAL=6
 . "$ROOT/lib/debug.sh"
 # shellcheck source=lib/enginefix.sh
 . "$ROOT/lib/enginefix.sh"
+# shellcheck source=lib/sessions.sh
+. "$ROOT/lib/sessions.sh"
 
 # only the main shell reports — a failing command inside $( ) is handled where it's called
 trap 'rc=$?; (( BASH_SUBSHELL == 0 )) && printf "\n   %s%s%s stopped at line %s (exit %s) — details in %s\n\n" "$R" "$CROSS" "$X" "$LINENO" "$rc" "$LOG"' ERR
@@ -284,8 +286,10 @@ main() {
       [[ -f "$(backup_dir)/$2" ]] || die "no such backup: $2"
       rm -f "$(backup_dir)/$2"; ok "deleted $2"; drive_forget "$2"; return 0 ;;
     host-status) # the VM's status for Dojo: updates, memory, CPU, disk (timer, every 5 minutes);
-      # then imports stuck on broken file names (lib/namefix.sh), then files that broke while playing (lib/cutcheck.sh)
-      LOG=/dev/null; env_load || true; gpu_followup; host_status; namefix || true; cutcheck || true; libcheck_summary || true; housekeeping || true; return 0 ;;
+      # then imports stuck on broken file names (lib/namefix.sh), then files that broke while playing (lib/cutcheck.sh),
+      # then Emby sessions left playing for a player that went away (lib/sessions.sh)
+      LOG=/dev/null; env_load || true; gpu_followup; host_status; namefix || true; cutcheck || true; libcheck_summary || true
+      sessions_tidy || true; housekeeping || true; return 0 ;;
     verify-files) # the files that broke while playing, read in full one by one (ninjarr-fullread, from host-status)
       LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; CUT_SAY=1 verify_files; return 0 ;;
     replace-file|keep-file) # replace-file|keep-file ID — Dojo's buttons for a file that broke while playing
