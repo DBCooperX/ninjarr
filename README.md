@@ -121,7 +121,7 @@ Dojo → Library lists every one of these in a single *Fixed by itself* list, an
 
 Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
 
-A player that goes away without saying it stopped (a phone locked mid-episode, a browser tab left open) can stay on Emby's dashboard as *playing* for hours, its clock stuck at the end. Emby can't end it on its own, so after 30 minutes without a word from that player, ninjarr reports it stopped the way the player would have. The viewer's resume point stays where it was.
+A player that goes away without saying it stopped (a phone locked mid-episode, a browser tab left open) can stay on Emby's dashboard as *playing* for hours, its clock stuck at the end. Emby can't end it on its own, so after 30 minutes without a word from that player, ninjarr reports it stopped the way the player would have. The viewer's resume point stays where it was. A TV left on the last seconds of an episode keeps saying it plays; after 30 minutes there without moving, ninjarr sends it Emby's own Stop. A paused player is never touched.
 
 ## A page for the people who watch
 

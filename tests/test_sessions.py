@@ -1,6 +1,7 @@
 """lib/sessions.sh: Emby sessions left "playing" after the player went away."""
 import json
 import subprocess
+import time
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "lib" / "sessions.sh"
@@ -98,3 +99,67 @@ esac
     subprocess.run(["bash", "-c", script], check=True)
     rows = (tmp_path / ".state" / "sessions.tsv").read_text().splitlines()
     assert [r.split("\t")[-1] for r in rows] == ["ended", "kept"]
+
+
+def test_a_player_standing_still_at_the_end_gets_emby_s_stop_after_30_minutes(tmp_path):
+    (tmp_path / ".state").mkdir()
+    tv = session("2025-12-14T00:59:50Z", DeviceId="tv", DeviceName="Samsung Smart TV", Id="s-tv")
+    tv["NowPlayingItem"]["RunTimeTicks"] = 12975680000
+    tv["PlayState"]["PositionTicks"] = 12975560000
+    moving = session("2025-12-14T00:59:50Z", DeviceId="other", Id="s-other")
+    moving["NowPlayingItem"]["RunTimeTicks"] = 12975680000
+    moving["PlayState"]["PositionTicks"] = 6000000000            # mid-episode: never touched
+    (tmp_path / "sessions.json").write_text(json.dumps([tv, moving]))
+    calls = tmp_path / "calls"
+    (tmp_path / "curl").write_text(f'''#!/bin/bash
+printf '%s\\n' "$*" >>"{calls}"
+case "$*" in
+  *"/Playing/Stop"*) printf '\\n204' ;;
+  *"/Sessions"*) cat "{tmp_path}/sessions.json"; printf '\\n200' ;;
+  *) printf '\\n404' ;;
+esac
+''')
+    (tmp_path / "curl").chmod(0o755)
+    core = LIB.parent / "core.sh"
+
+    def run(at):                 # the TV checks in all the time
+        for x in (tv, moving):
+            x["LastActivityDate"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at - 10))
+        (tmp_path / "sessions.json").write_text(json.dumps([tv, moving]))
+        subprocess.run(["bash", "-c", f'PATH="{tmp_path}:$PATH"; date() {{ [ "$1" = +%s ] && echo {at} || command date "$@"; }}; '
+                        f'. "{core}"; . "{LIB}"; LOG=/dev/null; ROOT="{tmp_path}"; NINJARR_DATA="{tmp_path}"; '
+                        f'EMBY=http://emby/emby; EMBY_API_KEY=k; sessions_tidy'], check=True)
+
+    def stops():
+        return [c for c in calls.read_text().splitlines() if "/Playing/Stop" in c]
+
+    run(NOW)                     # first seen at the end
+    run(NOW + 25 * 60)           # 25 minutes, same spot
+    assert stops() == []
+    run(NOW + 30 * 60)           # 30 minutes: Emby's Stop for the TV only
+    assert len(stops()) == 1 and "/Sessions/s-tv/Playing/Stop" in stops()[0]
+    assert (tmp_path / ".state" / "sessions.tsv").read_text().split("\t")[-1] == "stopped-at-end\n"
+    assert (tmp_path / ".state" / "sessions.atend").read_text() == ""
+
+
+def test_a_player_that_moves_starts_the_clock_again():
+    tv = session("2025-12-14T00:59:50Z")
+    tv["NowPlayingItem"]["RunTimeTicks"] = 12975680000
+    tv["PlayState"]["PositionTicks"] = 12975000000
+    got = bash(f"sessions_at_end {NOW}", json.dumps([tv]))
+    assert got.split("\t")[:4] == [DEV, "s1", "35922997", "12975000000"]
+    quiet = dict(tv, LastActivityDate="2025-12-13T20:00:00Z")   # gone quiet: the other path handles it
+    assert bash(f"sessions_at_end {NOW}", json.dumps([quiet])) == ""
+    credits = json.loads(json.dumps(tv))
+    credits["PlayState"]["PositionTicks"] = 12975680000 - 600000000   # a minute before the end: still watching
+    assert bash(f"sessions_at_end {NOW}", json.dumps([credits])) == ""
+
+
+def test_a_paused_player_is_never_touched():
+    paused = session("2025-12-13T20:00:00Z")                     # quiet for hours, but paused
+    paused["PlayState"]["IsPaused"] = True
+    paused["NowPlayingItem"]["RunTimeTicks"] = 12975680000
+    assert bash(f"sessions_quiet {NOW}", json.dumps([paused])) == ""
+    paused["LastActivityDate"] = "2025-12-14T00:59:50Z"
+    paused["PlayState"]["PositionTicks"] = 12975680000
+    assert bash(f"sessions_at_end {NOW}", json.dumps([paused])) == ""

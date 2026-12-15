@@ -11,22 +11,45 @@
 # the sign-in and play session Emby logged for that device, at the position Emby already has saved
 # for that viewer, so nothing is marked watched and the resume point stays where it was.
 #
-# .state/sessions.tsv   at<TAB>user<TAB>device<TAB>title<TAB>ended|kept|not-in-log   (30 days; kept = Emby
-#                       answered but still shows it playing; both others are tried again a day later)
+# A player can also stay on the last second of an episode with nobody there (a TV app on its end
+# screen): it keeps telling Emby it plays, so the session never goes quiet, and a "stopped" from
+# anyone else is undone by its next check-in. Such a player is still connected, so it gets Emby's own
+# remote Stop (what Stop on Emby's dashboard sends), once it has stood within SESSIONS_END_SEC of the
+# end, not moving, for SESSIONS_QUIET_MIN minutes. A paused player is never touched, wherever it is.
+#
+# .state/sessions.tsv   at<TAB>user<TAB>device<TAB>title<TAB>ended|kept|not-in-log|stopped-at-end
+#                       (30 days; kept = Emby answered but still shows it playing; kept and
+#                       not-in-log are tried again a day later)
+# .state/sessions.atend device<TAB>item<TAB>position<TAB>since   (players standing at the end now)
 
 SESSIONS_QUIET_MIN=30
+SESSIONS_END_SEC=30
 
-# sessions_quiet [NOW] — Emby's sessions (JSON on stdin) that show something playing and haven't been
+# sessions_quiet [NOW] — Emby's sessions (JSON on stdin) that show something playing (not paused) and haven't been
 # heard from for SESSIONS_QUIET_MIN minutes: user id, user, device id, device, client, client version,
 # item id, title, media source id (tab separated)
 sessions_quiet() {
   jq -r --argjson now "${1:-$(date +%s)}" --argjson quiet "$(( SESSIONS_QUIET_MIN * 60 ))" '
-    .[]? | select(.NowPlayingItem != null and (.LastActivityDate // "") != "")
+    .[]? | select(.NowPlayingItem != null and (.LastActivityDate // "") != "" and (.PlayState.IsPaused // false | not))
     | select(($now - (.LastActivityDate | sub("\\.[0-9]+"; "") | sub("Z$"; "") + "Z" | fromdateiso8601)) >= $quiet)
     | (.NowPlayingItem) as $i
     | [.UserId, (.UserName // "?"), .DeviceId, (.DeviceName // ""), (.Client // ""), (.ApplicationVersion // ""), $i.Id,
        ([$i.SeriesName, $i.Name] | map(select(. != null and . != "")) | join(" – ")),
        (.PlayState.MediaSourceId // "")]
+    | map(tostring | gsub("\t"; " ")) | @tsv'
+}
+
+# sessions_at_end [NOW] — Emby's sessions (JSON on stdin) of players that still check in but stand
+# within SESSIONS_END_SEC of the end: device id, session id, item id, position, user, device, title
+sessions_at_end() {
+  jq -r --argjson now "${1:-$(date +%s)}" --argjson quiet "$(( SESSIONS_QUIET_MIN * 60 ))" \
+        --argjson end "$(( SESSIONS_END_SEC * 10000000 ))" '
+    .[]? | select(.NowPlayingItem != null and (.LastActivityDate // "") != "" and (.PlayState.IsPaused // false | not))
+    | select(($now - (.LastActivityDate | sub("\\.[0-9]+"; "") | sub("Z$"; "") + "Z" | fromdateiso8601)) < $quiet)
+    | (.NowPlayingItem) as $i | (.PlayState.PositionTicks // 0) as $pos | ($i.RunTimeTicks // 0) as $rt
+    | select($rt > 0 and $pos > 0 and $pos >= $rt - $end)
+    | [.DeviceId, .Id, $i.Id, ($pos | floor), (.UserName // "?"), (.DeviceName // ""),
+       ([$i.SeriesName, $i.Name] | map(select(. != null and . != "")) | join(" – "))]
     | map(tostring | gsub("\t"; " ")) | @tsv'
 }
 
@@ -48,7 +71,10 @@ sessions_logged() {
 sessions_tidy() {
   [[ -n "${EMBY_API_KEY:-}" ]] || return 0
   local list f="$ROOT/.state/sessions.tsv" uid user dev dname client ver item title psid msid tok pos body
-  list=$(http GET "$EMBY/Sessions" "" -H "X-Emby-Token: $EMBY_API_KEY" | sessions_quiet) || return 0
+  local all
+  all=$(http GET "$EMBY/Sessions" "" -H "X-Emby-Token: $EMBY_API_KEY") || return 0
+  sessions_end_stop "$all"
+  list=$(sessions_quiet <<<"$all") || return 0
   [[ -n "$list" ]] || return 0
   while IFS=$'\t' read -r uid user dev dname client ver item title msid; do
     [[ -n "$item" && -n "$uid" ]] || continue
@@ -74,4 +100,24 @@ sessions_tidy() {
   done <<<"$list"
   [[ -f "$f" ]] || return 0
   awk -F'\t' -v c="$(date -d '30 days ago' +%s)" '$1 >= c' "$f" >"$f.tmp" && mv -f "$f.tmp" "$f"
+}
+
+# sessions_end_stop SESSIONS_JSON — Emby's remote Stop for players standing still at the end
+sessions_end_stop() {
+  local f="$ROOT/.state/sessions.atend" log="$ROOT/.state/sessions.tsv" now dev sid item pos user dname title
+  local p0 since new=""
+  now=$(date +%s)
+  while IFS=$'\t' read -r dev sid item pos user dname title; do
+    [[ -n "$dev" && -n "$sid" ]] || continue
+    p0="" since=""
+    read -r p0 since < <(awk -F'\t' -v d="$dev" -v i="$item" '$1 == d && $2 == i { print $3, $4 }' "$f" 2>/dev/null)
+    [[ "$p0" == "$pos" && "$since" =~ ^[0-9]+$ ]] || since=$now
+    if (( now - since >= SESSIONS_QUIET_MIN * 60 )) &&
+       http POST "$EMBY/Sessions/$sid/Playing/Stop" "" -H "X-Emby-Token: $EMBY_API_KEY" >/dev/null; then
+      printf '%s\t%s\t%s\t%s\tstopped-at-end\n' "$now" "$user" "$dname" "$title" >>"$log"
+      continue
+    fi
+    new+=$(printf '%s\t%s\t%s\t%s' "$dev" "$item" "$pos" "$since")$'\n'
+  done < <(sessions_at_end "$now" <<<"$1")
+  printf '%s' "$new" >"$f.tmp" && mv -f "$f.tmp" "$f"
 }
