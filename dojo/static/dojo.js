@@ -177,7 +177,8 @@ async function go(p, how = "push") {
   S.timers.forEach(clearInterval); S.timers = []; S.reload = null;
   if (!same) { $("#pact").innerHTML = ""; S.updated = null; fresh(); window.scrollTo(0, 0); }
   $("#page").dataset.page = p;          // lets forms keep a reading width on wide screens
-  ({ home: pageHome, library: pageLibrary, watching: pageWatching, settings: pageSettings, server: pageServer })[p]();
+  const pages = { home: pageHome, library: pageLibrary, watching: pageWatching, settings: pageSettings, server: pageServer };
+  (Object.hasOwn(pages, p) ? pages[p] : pageHome)();
 }
 window.addEventListener("popstate", () => { if (S.session && S.session.authed && !S.session.setup && $("#page")) go(location.hash.slice(1), "pop"); });
 window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });

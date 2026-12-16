@@ -363,7 +363,10 @@ def nntp_test(host, port, tls, user, password):
     try:
         raw = socket.create_connection((host, int(port)), timeout=10)
         sock = raw
-        sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if tls else raw
+        if tls:
+            ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            sock = ctx.wrap_socket(raw, server_hostname=host)
         f = sock.makefile("rwb")
 
         def cmd(line=None):
@@ -448,8 +451,9 @@ def domain_test(domain, dojo=False):
 
 # Other web apps through Caddy (PROXY_SITES). The host checks the same shapes again before it
 # writes them into the Caddyfile (lib/host.sh: caddy_extra_sites).
-SITE_NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
-SITE_TARGET = re.compile(r"(https?://)?([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?):([0-9]{1,5})")
+# Written so each character can only match one way: no slow backtracking on long odd input.
+SITE_NAME = re.compile(r"^[a-z0-9]+(?:-+[a-z0-9]+)*(?:\.[a-z0-9]+(?:-+[a-z0-9]+)*)+")
+SITE_TARGET = re.compile(r"^(?:https?://)?[A-Za-z0-9]+(?:[.-]+[A-Za-z0-9]+)*:([0-9]{1,5})")
 
 
 def site_target(raw):
@@ -460,7 +464,7 @@ def site_target(raw):
     elif t.lower().startswith("https://"):
         t = "https://" + t[8:]
     m = SITE_TARGET.fullmatch(t)
-    return t if m and 1 <= int(m.group(4)) <= 65535 else None
+    return t if m and 1 <= int(m.group(1)) <= 65535 else None
 
 
 def site_test(host, target):
@@ -692,7 +696,7 @@ def build_updates(b, env):
 
     domain = (b.get("domain") or "").strip().lower()
     domain = re.sub(r"^https?://", "", domain).strip("/")
-    if domain and not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", domain):
+    if domain and not re.fullmatch(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", domain):
         raise ValueError("that doesn't look like a domain (e.g. example.com)")
     u["DOMAIN"] = domain
     if "dojo_https" in b:
@@ -742,7 +746,7 @@ def build_updates(b, env):
         u["ADMIN_USER"], u["ADMIN_PASSWORD"] = user, pw
     tz = (b.get("tz") or "").strip()
     if tz:
-        if not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}", tz):
+        if not re.fullmatch(r"^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}", tz):
             raise ValueError("pick a time zone from the list")
         u["TZ"] = tz
     return u
