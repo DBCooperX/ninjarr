@@ -41,12 +41,10 @@ def add(db, **p):
     db.commit()
 
 
-def test_tidy_moves_log_channels_to_live_tv(db):
-    add(db, kind="other", via="usenet", grp="CH: Sport 2 HD 1232", title="CH: Sport 2 HD 1232", origin="emby-log")
-    add(db, kind="other", via="usenet", grp="Apollo 13", title="Apollo 13", origin="emby-log")
-    history.tidy_log_plays(db)
-    got = {r["title"]: (r["kind"], r["via"]) for r in db.execute("SELECT title, kind, via FROM plays")}
-    assert got == {"CH: Sport 2 HD": ("channel", "livetv"), "Apollo 13": ("other", "usenet")}
+def test_log_channels_are_live_tv_films_are_not():
+    d = history.describe_text("CH: Sport 2 HD 1232")
+    assert (d["kind"], d["via"], d["title"]) == ("channel", "livetv", "CH: Sport 2 HD")
+    assert history.describe_text("Apollo 13") is None
 
 
 def test_converted_for_bitrate_split_into_home_and_away(db):

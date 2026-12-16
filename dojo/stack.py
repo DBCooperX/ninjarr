@@ -1,4 +1,4 @@
-"""Stats → Library's numbers: pure arithmetic over what collect_stack() in app.py gathered from
+"""Library's numbers: pure arithmetic over what collect_stack() in app.py gathered from
 the apps (Seerr's requests, Sonarr's and Radarr's history, Emby's plays, AIOStreams' checks), joined
 up across them. Nothing in here talks to an app, so tests can feed it made-up data."""
 import re

@@ -8,7 +8,7 @@
 BACKUP_EXCLUDES=(
   './*/logs' './*/log' './*/cache' './*/Backups' './*/logs.db*' './*/MediaCover'
   './emby/transcoding-temp' './emby/metadata' './emby/sync' './dispatcharr/backups' './dispatcharr/recordings'
-  './dojo/art' '*.pid' './*.before-import-*'
+  './dojo/art' '*.pid'
 )
 
 backup_dir() { printf '%s' "${BACKUP_DIR:-$NINJARR_DATA/backups}"; }
@@ -40,10 +40,8 @@ backup() {
   command -v sqlite3 >/dev/null || die "sqlite3 is missing — run ./bootstrap.sh once, it installs it"
   dir=$(backup_dir); mkdir -p "$dir"; chmod 700 "$dir"
   rm -rf "$dir"/.staging.* "$dir"/ninjarr-*.tar.gz.part "$dir"/.ninjarr-restore-*   # leftovers of an interrupted run
-  # Make room first: the oldest go before the new one is written, not after. Deleting only
-  # afterwards needs space for one backup more than BACKUP_KEEP (plus the staging copy), so on
-  # a disk sized for BACKUP_KEEP the next backup failed for lack of space — and as it stopped
-  # there, the old ones were never deleted and every night failed the same way.
+  # Make room first: the oldest go before the new one is written, so a disk sized for BACKUP_KEEP
+  # backups never needs room for one more.
   backup_prune "$dir" "$((keep - 1))"
   stage=$(mktemp -d "$dir/.staging.XXXX")
   mkdir -p "$stage/appdata" "$stage/library"
@@ -62,8 +60,7 @@ backup() {
   # Dispatcharr keeps a PostgreSQL database, which must not change while it's copied. It's paused
   # (frozen, not stopped) for the few seconds its own folder takes: live TV stalls briefly instead of
   # dropping, and the copy is what a sudden power cut would leave, which PostgreSQL recovers from
-  # by itself at its next start. Stopping it used to cut live TV for the whole app data copy, and
-  # restarted it every night.
+  # by itself at its next start.
   if [[ -d "$NINJARR_DATA/appdata/dispatcharr" ]]; then
     mkdir -p "$stage/appdata/dispatcharr"
     if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx dispatcharr; then

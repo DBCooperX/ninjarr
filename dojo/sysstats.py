@@ -1,26 +1,17 @@
-"""Stats → System: the VM itself, apart from what's being watched. Right now from /proc (in a
+"""Server: the VM itself, apart from what's being watched. Right now from /proc (in a
 container it shows the whole VM: memory, CPU, the kernel's memory-pressure figures), the history
 from what the host writes every 5 minutes (bootstrap.sh host-status → .state/system.tsv,
-memory.tsv, dns.tsv), and the forecasts built on it: an app whose memory keeps growing, a disk
+memory.tsv), and the forecasts built on it: an app whose memory keeps growing, a disk
 that is filling up. The same numbers feed the health checks on Home."""
 import json
 import os
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime
 
 NAMES = {"aiostreams": "AIOStreams", "prowlarr": "Prowlarr", "sonarr": "Sonarr", "radarr": "Radarr",
          "bazarr": "Bazarr", "emby": "Emby", "seerr": "Seerr", "dojo": "Dojo", "dispatcharr": "Dispatcharr",
          "caddy": "Caddy", "reports": "Report a problem page"}
-
-# who looks up what: names seen while Docker's DNS piled up, and the apps that use them
-WHO = [("servarr.com", "Sonarr, Radarr or Prowlarr"), ("sonarr.tv", "Sonarr"), ("radarr.video", "Radarr"),
-       ("prowlarr.com", "Prowlarr"), ("emby.media", "Emby"), ("mb3admin.com", "Emby"),
-       ("themoviedb.org", "Radarr, Seerr or Emby"), ("tmdb.org", "Radarr, Seerr or Emby"),
-       ("thetvdb.com", "Sonarr or Emby"), ("tvmaze.com", "Sonarr"), ("opensubtitles", "Bazarr"),
-       ("subdl", "Bazarr"), ("dispatcharr", "Dispatcharr"), ("ghcr.io", "an update check"),
-       ("docker.io", "an update check"), ("github.com", "an update check")]
-
 
 def nice(name):
     return NAMES.get(name, name.capitalize())
@@ -28,10 +19,6 @@ def nice(name):
 
 def gb(mb):
     return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{round(mb)} MB"
-
-
-def who_asks(host):
-    return next((w for k, w in WHO if k in host), None)
 
 
 def _num(x):
@@ -67,18 +54,16 @@ def _parse_system(lines):
     out = []
     for line in lines:
         p = [_num(x) for x in line.split("\t")]
-        if len(p) < 9 or p[0] is None:
+        if len(p) != 11 or p[0] is None:
             continue
         out.append({"t": p[0], "cpu": p[1] or 0, "avail": p[2], "swap": p[3] or 0, "some": p[4] or 0, "full": p[5] or 0,
-                    "dused": p[6], "dsize": p[7], "piles": int(p[8] or 0),
-                    "rx": p[9] if len(p) > 10 else None, "tx": p[10] if len(p) > 10 else None,
-                    "conv": p[11] if len(p) > 11 else None})
+                    "dused": p[6], "dsize": p[7], "rx": p[8], "tx": p[9], "conv": p[10]})
     return out
 
 
 def read_system(state, since=0):
     """.state/system.tsv: time, CPU %, memory available MB, swap used MB, % of time waiting for
-    memory (some apps / all apps), disk used / size MB, DNS pile-ups, network bytes in / out, MB of
+    memory (some apps / all apps), disk used / size MB, network bytes in / out, MB of
     Emby's conversion files."""
     return [r for r in _rows(state / "system.tsv", _parse_system) or [] if r["t"] >= since]
 
@@ -107,23 +92,6 @@ def read_memory(state, since=0):
         if kept:
             by[app] = kept
     return by
-
-
-def _parse_dns(lines):
-    out = []
-    for line in lines:
-        p = line.split("\t")
-        if len(p) >= 3:
-            out.append((_num(p[0]) or 0, p[1], int(_num(p[2]) or 0)))
-    return out
-
-
-def read_dns(state, since=0):
-    c = Counter()
-    for t, name, n in _rows(state / "dns.tsv", _parse_dns) or []:
-        if t >= since:
-            c[name] += n
-    return c
 
 
 def transferred(rows, since, rx="rx", tx="tx"):
@@ -335,11 +303,6 @@ def page(state, hs, window="24h"):
                      "net": net, "spark": spark, "traffic": traffic, "trend": app_trend(rs, lim)})
     apps.sort(key=lambda a: -a["mb"])
 
-    dns = read_dns(state, now - 7 * 86400)
-    piles = [r for r in srows_all if r["piles"]]
-    day = defaultdict(int)
-    for r in piles:
-        day[datetime.fromtimestamp(r["t"]).strftime("%a %d %b")] += r["piles"]
     last = srows_all[-1] if srows_all else None
     return {
         "ok": True, "window": window, "labels": labels, "step": step, "series": series,
@@ -353,9 +316,6 @@ def page(state, hs, window="24h"):
         "net_mb": {k: round(v / 1048576) for k, v in (transferred(srows_all, since) or {}).items()} or None,
         "apps": apps,
         "disk": disk_trend(srows_all),
-        "dns": {"piles_24h": sum(r["piles"] for r in piles if r["t"] >= now - 86400), "piles_7d": sum(r["piles"] for r in piles),
-                "last_at": piles[-1]["t"] if piles else None, "days": [{"day": k, "n": v} for k, v in day.items()],
-                "names": [{"name": k, "n": v, "who": who_asks(k)} for k, v in dns.most_common(5)]},
         "oom": [o for o in mem.get("oom") or [] if o.get("app") in NAMES],
     }
 
@@ -406,15 +366,6 @@ def checks(state, hs, check):
                              f"{gb(sw_used)} of {gb(sw_total)} swap has stayed in use all day: the apps need more memory than the VM "
                              "has, and run slower for it. Give the VM more memory, or lower an app's ceiling in ninjarr.env.", more))
 
-    if rows:
-        n24 = sum(r["piles"] for r in day)
-        if n24:
-            last = max(r["t"] for r in day if r["piles"])
-            names = read_dns(state, now - 86400).most_common(1)
-            asked = (f", mostly for {names[0][0]}" + (f" ({who_asks(names[0][0])})" if who_asks(names[0][0]) else "")) if names else ""
-            out.append(check("Server", "DNS", "warn",
-                             f"Docker's DNS had more lookups waiting than it can hold {'once' if n24 == 1 else f'{n24} times'} today "
-                             f"(last at {at(last)}){asked}. It often comes with memory running short.", more))
     return out
 
 

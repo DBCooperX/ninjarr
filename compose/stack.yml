@@ -32,9 +32,7 @@ networks:
 services:
 
   aiostreams:
-    # AIOSTREAMS_IMAGE: AIOStreams' own image with a fixed usenet engine, while it needs one
-    # (lib/enginefix.sh); otherwise AIOStreams' image as it is
-    image: ${AIOSTREAMS_IMAGE:-ghcr.io/viren070/aiostreams:${AIOSTREAMS_TAG:?see versions.env}}
+    image: ghcr.io/viren070/aiostreams:${AIOSTREAMS_TAG:?see versions.env}
     container_name: aiostreams
     mem_limit: ${AIOSTREAMS_MEM:-4g}
     memswap_limit: ${AIOSTREAMS_MEM:-4g}

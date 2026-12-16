@@ -14,6 +14,12 @@ arr_use() {
   APP_NAME=${1^}
 }
 
+# arr_series_of PATH [FIELD] — FIELD (id) of the Sonarr series a library path lies in; empty when
+# none does, fails when Sonarr can't be asked (after arr_use sonarr)
+arr_series_of() {
+  api GET "$BASE/series" | jq -r --arg p "$1" --arg f "${2:-id}" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .[$f]) // empty'
+}
+
 # ─────────────────────────────────────────────── login
 # Forms login with the ninjarr admin, always required. ("Not required on the home network"
 # makes Sonarr/Radarr demand an Allowed Hosts list, and any name missing from it — a container

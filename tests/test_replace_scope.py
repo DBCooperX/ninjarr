@@ -43,7 +43,7 @@ def run(tmp, scope):
     (tmp / ".state").mkdir(exist_ok=True)
     calls = tmp / "calls"
     calls.write_text("")
-    script = f'''. "{LIB}/cutcheck.sh"
+    script = f'''. "{LIB}/cutcheck.sh"; . "{LIB}/arr.sh"
 {FAKE}
 ROOT="{tmp}"; NINJARR_DATA="{data}"; CALLS="{calls}"
 cut_replace_scope "{data}/library/tv/Show/Season 1/e02.mkv" {scope}'''

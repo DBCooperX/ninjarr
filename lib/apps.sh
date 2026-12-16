@@ -280,7 +280,7 @@ dispatcharr_load() {
   info "Dispatcharr: the channel list is still loading — it shows up in Dispatcharr when done"
 }
 
-# An API key for Dojo, which shows Dispatcharr's live streams on Home and in Stats. The user's
+# An API key for Dojo, which shows Dispatcharr's live streams on Home and under Watching. The user's
 # existing key is reused (a new one would break whatever else uses it); one is made only if none.
 dispatcharr_api_key() {
   local dkey

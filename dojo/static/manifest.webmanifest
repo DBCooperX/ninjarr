@@ -1,7 +1,7 @@
 {
   "name": "Dojo · ninjarr",
   "short_name": "Dojo",
-  "description": "ninjarr's control panel: health, now playing, stats, the library, settings, backups",
+  "description": "ninjarr's control panel: what needs you, the library, who watched what, the server, settings",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -14,9 +14,9 @@
     { "src": "/static/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Stats", "url": "/#stats", "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Watching", "url": "/#watching", "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
     { "name": "Library", "url": "/#library", "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
     { "name": "Settings", "url": "/#settings", "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
-    { "name": "System", "url": "/#system", "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Server", "url": "/#server", "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] }
   ]
 }

@@ -12,7 +12,7 @@ def run(tmp, status, scope, extra=None, fail=False):
     r = {"id": "7" * 16, "user": "a" * 32, "item": "1", "status": status, "link": "/t", **(extra or {})}
     (out / f"{r['id']}.json").write_text(json.dumps(r))
     seen = tmp / "seen"
-    script = f'''ROOT="{tmp}"; . "{LIB}/reports.sh"
+    script = f'''ROOT="{tmp}"; . "{LIB}/reports.sh"; . "{LIB}/arr.sh"
 REPORTS_DIR="{tmp}/reports"; mkdir -p "$ROOT/.state"
 report_link() {{ cat "$REPORTS_DIR/out/{r['id']}.json" >"{seen}"; printf /lib/x; }}
 cut_replace_scope() {{ {"return 1" if fail else 'printf "replaced\\\\tShow\\\\tsonarr\\\\t/lib/x\\\\n"'}; }}
@@ -49,7 +49,7 @@ def lang_run(tmp, found, scope="season"):
     r = {"id": "8" * 16, "user": "a" * 32, "item": "1", "kind": "language", "status": "done", "verdict": "language_missing", "link": "/t"}
     (out / f"{r['id']}.json").write_text(json.dumps(r))
     calls = tmp / "calls"
-    script = f'''ROOT="{tmp}"; . "{LIB}/reports.sh"
+    script = f'''ROOT="{tmp}"; . "{LIB}/reports.sh"; . "{LIB}/arr.sh"
 REPORTS_DIR="{tmp}/reports"; mkdir -p "$ROOT/.state"; PREFERRED_LANGUAGE=German
 report_link() {{ printf /lib/x; }}
 report_lang_find() {{ echo "find $2" >>"{calls}"; {"return 1" if found is None else f"echo {found}"}; }}
@@ -78,7 +78,7 @@ def test_lang_find_counts_releases_in_the_language_that_the_app_would_take(tmp_p
         {"title": "Show.S01E02.1080p", "languages": [{"name": "English"}], "rejected": False},
     ]
     calls = tmp_path / "calls"
-    script = f'''ROOT="{tmp_path}"; . "{LIB}/reports.sh"
+    script = f'''ROOT="{tmp_path}"; . "{LIB}/reports.sh"; . "{LIB}/arr.sh"
 NINJARR_DATA="{data}"; PREFERRED_LANGUAGE=German
 arr_use() {{ BASE=http://sonarr/api/v3; API_KEY=k; }}
 api() {{

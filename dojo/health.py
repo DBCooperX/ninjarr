@@ -169,7 +169,7 @@ def library_check():
     sec = lambda v: int(v) // 1000 if isinstance(v, (int, float)) and v > 0 else None
     out = {k: d.get(k) if isinstance(d.get(k), int) else 0
            for k in ("releases", "checked", "swept", "due", "last_night", "degraded", "parked")}
-    out.update(at=sec(d.get("at")), since=sec(d.get("since")), asked=sec(d.get("asked")),
+    out.update(at=sec(d.get("at")), asked=sec(d.get("asked")),
                last_check=sec(d.get("last_check")))
     repairs = []
     for r in d.get("repairs") or []:
@@ -183,18 +183,8 @@ def library_check():
 
 
 def cutcheck_checks():
-    """Automatic replacing paused, a damaged copy left for a person, or the ones replaced this week."""
+    """A damaged copy left for a person, or the ones replaced this week."""
     out = []
-    try:
-        paused = (STATE / "cutcheck.paused").read_text().strip()
-    except OSError:
-        paused = ""
-    if paused == "engine":
-        out.append(check("Streaming chain", "Damaged copies aren't replaced", "warn",
-                         "AIOStreams runs its usenet engine without ninjarr's fix for split archives inside encrypted ones, "
-                         "so good releases can break while playing. Until it runs with the fix, ninjarr replaces nothing by itself: "
-                         "files that break wait for you under Library. If ninjarr.env has ENGINE_FIX='no', remove that line; then Try again builds it.",
-                         {"job": "wire", "label": "Try again"}))
     es = [e for e in cutcheck_entries() if e["by"] != "you"]
     left = [e for e in es if e["state"] == "manual"]
     if left:

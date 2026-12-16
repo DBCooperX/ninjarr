@@ -14,7 +14,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends shellcheck
           shellcheck --version
-          shellcheck -x -S style bootstrap.sh lib/*.sh proxmox/*.sh migrate/*.sh ci/*.sh docs/demo.sh
+          shellcheck -x -S style bootstrap.sh lib/*.sh proxmox/*.sh ci/*.sh docs/demo.sh
 
   compose:
     runs-on: ubuntu-latest
@@ -34,23 +34,6 @@ jobs:
             docker run --rm ninjarr-dojo-ci test -f "/app/$(basename "$f")" || { echo "::error::$f is not copied into the Dojo image (dojo/Dockerfile)"; exit 1; }
           done
 
-  engine-fix:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v6
-      - name: AIOStreams with the fixed engine still builds (only while its engine has the bug)
-        run: |
-          tag=$(sed -n "s/^AIOSTREAMS_TAG='\(.*\)'.*/\1/p" versions.env)
-          ev=$(curl -fsSL "https://raw.githubusercontent.com/Viren070/AIOStreams/$tag/Dockerfile" | sed -n 's/^ARG ENGINE_VERSION=\(v[0-9][0-9.]*\)$/\1/p' | head -n 1)
-          test -n "$ev"
-          if ! curl -fsSL "https://raw.githubusercontent.com/AIOStreams/engine/$ev/crates/usenet/src/import/grouping.rs" \
-               | grep -qF 'let parent = &volumes[e.runs[0].member as usize].layout;'; then
-            echo "::notice::engine $ev (AIOStreams $tag) no longer has the nested archive bug — engine-fix/ can go"; exit 0
-          fi
-          docker build -t ninjarr-aiostreams-ci --build-arg "AIOSTREAMS_TAG=$tag" --build-arg "ENGINE_VERSION=$ev" engine-fix
-          # the rebuilt engine runs on AIOStreams' own base image (same glibc)
-          docker run --rm --entrypoint /usr/local/bin/aiostreams-engine ninjarr-aiostreams-ci --help >/dev/null
 
   dojo:
     runs-on: ubuntu-latest

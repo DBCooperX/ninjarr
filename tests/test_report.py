@@ -1,7 +1,6 @@
 """The "Report a problem" page (dojo/report.py) with a made-up Emby, and Dojo's view of the reports."""
 import importlib
 import json
-import os
 import sys
 import time
 

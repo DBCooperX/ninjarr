@@ -13,15 +13,14 @@ def mem_row(t, mb, rx):
     return {"t": t, "mb": mb, "cpu": 1.0, "rx": rx, "tx": rx}
 
 
-def test_reads_old_and_new_system_lines(tmp_path):
+def test_reads_system_lines(tmp_path):
     t = time.time()
     system_rows(tmp_path / "system.tsv", [
-        [t - 600, 5, 9000, 0, 0, 0, 50000, 200000, 0, 10, 20],             # a line cut short
-        [t - 300, 6, 9000, 0, 0, 0, 80000, 200000, 0, 30, 40, 30000],      # a whole line
+        [t - 600, 5, 9000, 0, 0, 0, 50000, 200000, 10, 20],                # a line cut short: left out
+        [t - 300, 6, 9000, 0, 0, 0, 80000, 200000, 30, 40, 30000],         # a whole line
     ])
     rows = sysstats.read_system(tmp_path)
-    assert rows[0]["conv"] is None and rows[1]["conv"] == 30000
-    assert rows[1]["dused"] == 80000
+    assert len(rows) == 1 and rows[0]["conv"] == 30000 and rows[0]["dused"] == 80000 and rows[0]["rx"] == 30
 
 
 def test_conversion_files_dont_look_like_the_disk_filling_up():
@@ -64,13 +63,13 @@ def checks_on(tmp_path, monkeypatch, live, rows):
 
 def test_a_healthy_server_adds_no_rows(tmp_path, monkeypatch):
     t = time.time()
-    rows = [[t - i * 300, 4, 17000, 0, 0.01, 0, 56000, 240000, 0, 1, 1, 0] for i in range(288)]
+    rows = [[t - i * 300, 4, 17000, 0, 0.01, 0, 56000, 240000, 1, 1, 0] for i in range(288)]
     assert checks_on(tmp_path, monkeypatch, {"wait_some": 0.0, "swap_mb": 4096, "swap_used_mb": 0}, rows) == []
 
 
 def test_swap_held_all_day_warns(tmp_path, monkeypatch):
     t = time.time()
-    rows = [[t - i * 300, 4, 500, 3000, 0.5, 0, 56000, 240000, 0, 1, 1, 0] for i in range(288)]
+    rows = [[t - i * 300, 4, 500, 3000, 0.5, 0, 56000, 240000, 1, 1, 0] for i in range(288)]
     out = checks_on(tmp_path, monkeypatch, {"wait_some": 0.5, "swap_mb": 4096, "swap_used_mb": 3000}, rows)
     assert [c["label"] for c in out] == ["Swap"] and out[0]["status"] == "warn"
 

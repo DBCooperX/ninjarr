@@ -109,14 +109,13 @@ memory_status() {
 
 # The VM itself, since the last run, for Dojo → Server: CPU, how much of the time apps
 # were stuck waiting for memory (the kernel's pressure figures; they rise before a VM freezes,
-# while "memory in use" can still look fine), the data disk, and how often Docker's DNS had more
-# lookups waiting than it can hold. A line per run goes to .state/system.tsv (7 days: time, CPU %,
-# memory available MB, swap used MB, % of time waiting for memory (some apps / all apps), data disk
-# used and size MB, DNS pile-ups, network bytes in and out since boot, MB of Emby's files for conversions under way); the names
-# being looked up during such a pile-up go to .state/dns.tsv, so Dojo can say who was asking.
+# while "memory in use" can still look fine) and the data disk. A line per run goes to
+# .state/system.tsv (7 days: time, CPU %, memory available MB, swap used MB, % of time waiting for
+# memory (some apps / all apps), data disk used and size MB, network bytes in and out since boot,
+# MB of Emby's files for conversions under way).
 system_status() {
   local now prev pts=0 pcpu=0 pidle=0 psome=0 pfull=0 cpu idle some full dt cpu_pct some_pct full_pct
-  local dused dsize piles=0 since
+  local dused dsize
   now=$(date +%s)
   read -r cpu idle < <(awk '/^cpu /{t=0; for (i=2; i<=NF; i++) t+=$i; print t, $5 + $6; exit}' /proc/stat)
   some=$(awk '/^some/{sub("total=", "", $5); print $5}' /proc/pressure/memory 2>/dev/null || echo 0)
@@ -146,30 +145,17 @@ system_status() {
   nic=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
   [[ -n "$nic" && -r /sys/class/net/$nic/statistics/rx_bytes ]] \
     && rxb=$(</sys/class/net/"$nic"/statistics/rx_bytes) && txb=$(</sys/class/net/"$nic"/statistics/tx_bytes)
-  # Docker's DNS pile-ups since the last run, and what was being looked up while they lasted
-  if command -v journalctl >/dev/null && [[ -d /run/systemd/system ]]; then
-    since=$(( pts > 0 && dt <= 3600 ? pts : now - 300 ))
-    local lines; lines=$(journalctl -u docker.service --since "@$since" --until "@$now" -o cat --no-pager 2>/dev/null \
-      | grep -E 'more than [0-9]+ concurrent queries|failed to query external DNS server' || true)
-    piles=$(grep -c 'concurrent queries' <<<"$lines" || true)
-    if (( piles > 0 )); then
-      grep -o 'question=";[^\\]*' <<<"$lines" | sed 's/question=";//; s/\.$//' | sort | uniq -c \
-        | awk -v t="$now" '{print t "\t" $2 "\t" $1}' >>"$ROOT/.state/dns.tsv" 2>/dev/null || true
-    fi
-  fi
   if [[ -d "$ROOT/.state" ]]; then
     local mavail swused
     read -r mavail swused < <(awk '/^MemAvailable:/{a=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END {print int(a/1024), int((st-sf)/1024)}' /proc/meminfo)
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$cpu_pct" "$mavail" "$swused" "$some_pct" "$full_pct" \
-      "${dused:-0}" "${dsize:-0}" "${piles:-0}" "$rxb" "$txb" "$conv" >>"$ROOT/.state/system.tsv"
-    local f; for f in system dns; do
-      [[ -f "$ROOT/.state/$f.tsv" ]] || continue
-      awk -F'\t' -v cut=$((now - 7 * 86400)) '$1 >= cut' "$ROOT/.state/$f.tsv" >"$ROOT/.state/$f.tsv.new" && mv "$ROOT/.state/$f.tsv.new" "$ROOT/.state/$f.tsv"
-    done
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$cpu_pct" "$mavail" "$swused" "$some_pct" "$full_pct" \
+      "${dused:-0}" "${dsize:-0}" "$rxb" "$txb" "$conv" >>"$ROOT/.state/system.tsv"
+    awk -F'\t' -v cut=$((now - 7 * 86400)) '$1 >= cut' "$ROOT/.state/system.tsv" >"$ROOT/.state/system.tsv.new" \
+      && mv "$ROOT/.state/system.tsv.new" "$ROOT/.state/system.tsv"
   fi
   jq -nc --argjson cpu "$cpu_pct" --argjson some "$some_pct" --argjson full "$full_pct" --argjson cores "$(nproc)" \
-        --argjson du "${dused:-0}" --argjson ds "${dsize:-0}" --argjson piles "${piles:-0}" --argjson dt "$dt" \
-    '{cpu_pct: $cpu, cores: $cores, pressure: {some: $some, full: $full}, disk: {used_mb: $du, size_mb: $ds}, dns_piles: $piles,
+        --argjson du "${dused:-0}" --argjson ds "${dsize:-0}" --argjson dt "$dt" \
+    '{cpu_pct: $cpu, cores: $cores, pressure: {some: $some, full: $full}, disk: {used_mb: $du, size_mb: $ds},
       interval_s: (if $dt > 0 and $dt <= 3600 then $dt else null end)}'
 }
 

@@ -15,7 +15,6 @@
 #   ./bootstrap.sh restore F    rebuild from backup file F — on a fresh VM or over this install
 #                               (F.gpg, a copy from Google Drive, asks for its passphrase)
 #   ./bootstrap.sh drive-setup  also copy every backup, encrypted, to your Google Drive
-#   ./bootstrap.sh import F     one-off import of an older stack (file from migrate/export-legacy.sh)
 #   ./bootstrap.sh check-library  check every release again, right away
 #   ./bootstrap.sh run-reports  look into the problem reports viewers handed in (REPORTS='yes')
 #   ./bootstrap.sh reboot       restart the VM, e.g. after a security update that needs it
@@ -25,7 +24,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="2.5.3"
+NINJARR_VERSION="2.6.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -53,8 +52,6 @@ STEP_TOTAL=6
 . "$ROOT/lib/jobs.sh"
 # shellcheck source=lib/setup.sh
 . "$ROOT/lib/setup.sh"
-# shellcheck source=lib/migrate.sh
-. "$ROOT/lib/migrate.sh"
 # shellcheck source=lib/osupdates.sh
 . "$ROOT/lib/osupdates.sh"
 # shellcheck source=lib/namefix.sh
@@ -69,8 +66,6 @@ STEP_TOTAL=6
 . "$ROOT/lib/reports.sh"
 # shellcheck source=lib/debug.sh
 . "$ROOT/lib/debug.sh"
-# shellcheck source=lib/enginefix.sh
-. "$ROOT/lib/enginefix.sh"
 # shellcheck source=lib/sessions.sh
 . "$ROOT/lib/sessions.sh"
 
@@ -231,14 +226,6 @@ update_prepare() {
           exec "$ROOT/bootstrap.sh" update-pulled
         fi
         ok "ninjarr is already the latest"
-      elif git -C "$ROOT" fetch -q origin >>"$LOG" 2>&1 \
-           && ! git -C "$ROOT" merge-base --is-ancestor HEAD "@{upstream}" 2>/dev/null \
-           && ! git -C "$ROOT" merge-base HEAD "@{upstream}" >/dev/null 2>&1; then
-        # no shared history at all: ninjarr's history was started over (as at 1.0). This copy has
-        # no local changes (checked above), so moving to the new history loses nothing.
-        git -C "$ROOT" reset -q --hard "@{upstream}" >>"$LOG" 2>&1 \
-          && { ok "ninjarr's history was restarted upstream — moved to it"; exec "$ROOT/bootstrap.sh" update-pulled; } \
-          || warn "could not move to the new ninjarr history — updating to the versions in this copy (see $LOG)"
       else
         warn "git pull failed — updating to the versions in this copy (see $LOG)"
       fi
@@ -247,7 +234,7 @@ update_prepare() {
 }
 
 # ═══════════════════════════════════════════════ main
-# what every install, update, restore and import ends with
+# what every install, update and restore ends with
 build_stack() {
   ensure_secrets
   prepare_host
@@ -276,7 +263,7 @@ main() {
       [[ $EUID -eq 0 ]] || die "run it with sudo"
       env_load || die "no ninjarr.env here — set up ninjarr first"
       STEP_TOTAL=1; drive_setup "${2:-}"; return 0 ;;
-    drive-connect|drive-finish|drive-off) # the same from Dojo → System (lib/drive.sh)
+    drive-connect|drive-finish|drive-off) # the same from Dojo → Server (lib/drive.sh)
       LOG="$ROOT/.ninjarr-backup.log"; touch "$LOG"; chmod 600 "$LOG"
       env_load || die "no ninjarr.env"
       STEP_TOTAL=1; "drive_${cmd#drive-}"; return 0 ;;
@@ -371,15 +358,6 @@ main() {
       env_load || die "no ninjarr.env — on a fresh VM, download the file and use ./bootstrap.sh restore FILE"
       drive_fetch "$2"; restore "$DRIVE_FETCHED"
       build_stack
-      summary ;;
-    import)
-      [[ -n "${2:-}" ]] || die "which file? ./bootstrap.sh import /path/to/ninjarr-migrate-<date>.tar"
-      STEP_TOTAL=8
-      preflight
-      env_load || die "no ninjarr.env — set up ninjarr first, then import"
-      import_legacy "$2"
-      build_stack
-      import_after_wire
       summary ;;
     *) die "unknown command '$cmd' — try ./bootstrap.sh help" ;;
   esac

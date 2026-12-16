@@ -134,7 +134,7 @@ report_arr_minutes() {
   case $p in
     /library/tv/*)
       arr_use sonarr; [[ -n "${API_KEY:-}" ]] || return 0
-      api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .runtime) // empty' ;;
+      arr_series_of "$p" runtime ;;
     /library/movies/*)
       arr_use radarr; [[ -n "${API_KEY:-}" ]] || return 0
       api GET "$BASE/movie" | jq -r --arg p "$p" 'first(.[] | select(.movieFile.path? == $p) | .runtime) // empty' ;;
@@ -285,7 +285,7 @@ report_lang_find() {
   case $p in
     /library/tv/*)
       arr_use sonarr; [[ -n "${API_KEY:-}" ]] || return 1
-      sid=$(api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .id) // empty') || return 1
+      sid=$(arr_series_of "$p") || return 1
       [[ -n "$sid" ]] || return 1
       files=$(api GET "$BASE/episodefile?seriesId=$sid") || return 1
       fid=$(jq -r --arg p "$p" 'first(.[] | select(.path == $p) | .id) // empty' <<<"$files")

@@ -95,10 +95,6 @@ class Recorder:
             db = connect()
         except (OSError, sqlite3.Error):
             return          # no writable data folder: Dojo works on without a history
-        try:
-            tidy_log_plays(db)
-        except sqlite3.Error:
-            pass
         if self.backfill and not meta(db, "emby_log"):
             try:
                 n = import_plays(db, self.backfill())
@@ -185,22 +181,6 @@ def describe_text(what, channels=()):
     return None
 
 
-def known_channels(db):
-    return {_norm(r[0]) for r in db.execute("SELECT DISTINCT grp FROM plays WHERE kind = 'channel' AND grp IS NOT NULL")}
-
-
-def tidy_log_plays(db):
-    """Plays from Emby's log whose item was already gone got the log's raw text as their name:
-    sort them under their series or channel like every other play."""
-    channels = known_channels(db)
-    for r in db.execute("SELECT id, kind, grp, title FROM plays WHERE origin = 'emby-log' AND (grp = title OR kind IS NULL OR kind = 'other')").fetchall():
-        d = describe_text(r["grp"], channels) or describe_text(r["title"], channels)
-        if d and not (d["kind"] == "channel" and r["kind"] == "channel"):
-            db.execute("UPDATE plays SET kind = ?, via = ?, grp = ?, title = ?, season = ?, episode = ? WHERE id = ?",
-                       (d["kind"], d["via"], d["grp"], d["title"], d.get("season"), d.get("episode"), r["id"]))
-    db.commit()
-
-
 def import_plays(db, plays):
     """Plays from Emby's activity log (start and stop of each), kept apart as origin emby-log."""
     n = 0
@@ -260,17 +240,6 @@ def since():
     v = float(meta(db, "since"))
     db.close()
     return v
-
-
-def recent(limit=60, user=None):
-    """The latest plays, for the timeline (or one person's)."""
-    db = _open()
-    if not db:
-        return []
-    w, a = _where(user=user)
-    out = [dict(r) for r in db.execute(f"SELECT * FROM plays WHERE {w} ORDER BY started DESC LIMIT ?", a + [limit])]
-    db.close()
-    return out
 
 
 def page(page=1, size=25, **f):

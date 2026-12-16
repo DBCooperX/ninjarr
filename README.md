@@ -115,8 +115,6 @@ Some copies on usenet are damaged: they skip, stop early or jump to the end. nin
 - **While someone plays,** ninjarr reads AIOStreams' log every 5 minutes. A file that broke there is then read **whole**, through Emby's own player, one file at a time and only while nobody watches. Only damage found in that read gets the release replaced (at most 10 a day); a file that plays through stays. A file that can't be settled waits on Home with *Replace* and *Keep*. Under Settings → Damaged copies you can have every one wait for you instead.
 - **The people who watch** can report a problem themselves (below).
 
-One kind of "damage" isn't damage at all. When an encrypted 7z holds a split RAR (common for German 2160p releases), AIOStreams' usenet engine (up to at least v1.2.10) reads the first RAR part again after every join, so the film breaks every few hundred MB. Until AIOStreams fixes it, ninjarr builds AIOStreams with a corrected engine (`engine-fix/`, a few minutes once per AIOStreams version) and goes back to AIOStreams' own image as soon as a release no longer has the bug. The fixed engine imports each release it had saved once more, so files already in the library are fixed too. `ENGINE_FIX='no'` turns that off.
-
 Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away.
 
 Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
@@ -213,7 +211,6 @@ To restore a copy by hand, download it from the `ninjarr-backups` folder and run
 ./bootstrap.sh drive-setup  # copy every backup, encrypted, to Google Drive
 ./bootstrap.sh try-version sonarr 4.0.20.3014-ls329   # try a newer app, roll back if it fails
 ./bootstrap.sh revert-version sonarr                  # undo the try
-./bootstrap.sh import F     # bring over an existing stack (below)
 ./bootstrap.sh reconfigure  # answer the setup questions again
 ./bootstrap.sh status       # what's running
 ./bootstrap.sh down         # stop everything (data stays)
@@ -221,24 +218,6 @@ To restore a copy by hand, download it from the `ninjarr-backups` folder and run
 ```
 
 `./create-vm.sh --env ninjarr.env` on Proxmox builds a whole VM unattended from a settings file; `ninjarr.env.example` lists every setting.
-</details>
-
-<details>
-<summary>Moving from an existing AIOStreams + Sonarr/Radarr + Emby stack</summary>
-
-Nothing is grabbed again, and Emby keeps its users, passwords and watch progress.
-
-1. **Export**, as root where the old apps run (on Proxmox, the host). It asks where each app lives (`local`, `ct:110`, `ssh:root@host` or `skip`) and changes nothing:
-   ```bash
-   curl -fsSLO https://raw.githubusercontent.com/DBCooperX/ninjarr/main/migrate/export-legacy.sh
-   bash export-legacy.sh
-   ```
-2. **Import** on the new ninjarr VM:
-   ```bash
-   cd /opt/ninjarr-src && sudo ./bootstrap.sh import ~/ninjarr-migrate-<date>.tar
-   ```
-
-The old Emby must be the same version as ninjarr's or older. When everything works, turn the old Emby off (both share a server ID) and delete the export file, which contains logins.
 </details>
 
 <details>
@@ -271,13 +250,11 @@ So *German 4K* beats *German 1080p*, which beats *English 4K*. An English file i
 
 ```
 bootstrap.sh              entry point: questions → host → containers → wiring → report
-lib/                      the steps (setup, host, wiring, backup, import, updates, doctor, …)
+lib/                      the steps (setup, host, wiring, backup, updates, doctor, …)
 compose/stack.yml         the containers
-engine-fix/               AIOStreams with a fixed usenet engine, while its own has the split-archive bug
 versions.env              the app versions this release was tested with
 dojo/                     Dojo (Flask, no build step) and the setup's provider and indexer lists
 proxmox/                  create-vm.sh and the new VM's first boot
-migrate/export-legacy.sh  exports an existing stack
 ci/                       the nightly app-version bot
 docs/                     README images and the terminal demo
 ```

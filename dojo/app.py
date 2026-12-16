@@ -33,7 +33,7 @@ from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, J
                     check, host_status, key_for, list_backups, parallel, player_key, quality_dismissed, set_quality_dismissed,
                     setup_mode)
 from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports, viewer_reports
-from stack import _core, arr_link, compute_stack, is_play, src_link, ts
+from stack import _core, compute_stack, is_play, src_link, ts
 import story
 import sysstats
 import upstream
@@ -774,7 +774,7 @@ def api_settings_save():
 
 @app.get("/api/system")
 def api_system():
-    """Stats → System: the VM's own numbers (not the streaming ones)."""
+    """Server: the VM's own numbers (not the streaming ones)."""
     window = request.args.get("window", "24h")
     return jsonify(sysstats.page(STATE, host_status(), "7d" if window == "7d" else "24h"))
 
@@ -822,14 +822,14 @@ def api_filecheck():
 
 
 def replace_paused():
-    """Why the host replaces nothing on its own now (lib/cutcheck.sh cut_paused): off · engine · None."""
+    """Returns "off" when the host replaces nothing on its own (lib/cutcheck.sh cut_paused), else None."""
     p = (_state_lines("cutcheck.paused") or [""])[0].strip()
-    return p if p in ("off", "engine") else None
+    return p if p == "off" else None
 
 
 @app.get("/api/reports/<rid>/details")
 def api_report_details(rid):
-    """Stats → Files → "Copy details": every app's logs on a viewer's report (lib/debug.sh), already
+    """Library → "Copy details": every app's logs on a viewer's report (lib/debug.sh), already
     cleaned of keys and addresses on the host, for pasting into a bug report."""
     if not re.fullmatch(r"[0-9a-f]{16}", rid):
         return jsonify(ok=False, message="No such report."), 404
@@ -932,7 +932,7 @@ def api_library(app_name, action):
         return jsonify(ok=False, message=f"{app_name.capitalize()} isn't answering."), 502
 
 
-# ─────────────────────────────────────────────── the timeline (Stats → Timeline) and its helpers
+# ─────────────────────────────────────────────── what's playing, and how (Watching) and its helpers
 REASONS = {
     "VideoCodecNotSupported": "the device can't decode this video codec",
     "AudioCodecNotSupported": "the device can't decode this audio codec",
@@ -992,55 +992,6 @@ def session_info(s_):
             "hw": bool(tc.get("VideoDecoderIsHardware") or tc.get("VideoEncoderIsHardware")) if how == "transcoding" else None,
             "paused": (s_.get("PlayState") or {}).get("IsPaused", False),
             "link": src_link("emby", f"/web/index.html#!/item?id={item['Id']}&serverId={s_.get('ServerId', '')}") if item.get("Id") else None}
-
-
-@app.get("/api/activity")
-def api_activity():
-    env = env_read()
-    ev = []
-    kinds = {"grabbed": "grab", "downloadFolderImported": "import", "episodeFileImported": "import",
-             "movieFileImported": "import", "downloadFailed": "failed", "importFailed": "failed",
-             "episodeFileDeleted": "deleted", "movieFileDeleted": "deleted"}
-    for name, inc in (("sonarr", "includeSeries=true&includeEpisode=true"), ("radarr", "includeMovie=true")):
-        js = get_json(name, f"/api/v3/history?pageSize=40&sortKey=date&sortDirection=descending&{inc}", env, {}) or {}
-        for r in js.get("records", []):
-            kind = kinds.get(r.get("eventType"))
-            if not kind:
-                continue
-            if name == "sonarr":
-                ep = r.get("episode") or {}
-                title = f"{(r.get('series') or {}).get('title', '?')} S{ep.get('seasonNumber', 0):02d}E{ep.get('episodeNumber', 0):02d}"
-                link = arr_link("sonarr", (r.get("series") or {}).get("titleSlug"))
-            else:
-                title = f"{(r.get('movie') or {}).get('title', '?')} ({(r.get('movie') or {}).get('year', '')})"
-                link = arr_link("radarr", (r.get("movie") or {}).get("titleSlug"))
-            data = r.get("data") or {}
-            detail = r.get("sourceTitle", "")
-            if kind == "failed":
-                detail = data.get("message") or detail
-            ev.append({"t": ts(r.get("date")), "kind": kind, "app": name, "title": title, "detail": detail,
-                       "score": r.get("customFormatScore"), "link": link})
-    reqs = get_json("seerr", "/api/v1/request?take=20&skip=0&sort=added", env, {}) or {}
-    for r in reqs.get("results", []):
-        media = r.get("media") or {}
-        who = (r.get("requestedBy") or {}).get("displayName", "")
-        title = media.get("title") or media.get("name") or seerr_title(r.get("type"), media.get("tmdbId"), env)
-        tmdb = media.get("tmdbId")
-        ev.append({"t": ts(r.get("createdAt")), "kind": "request", "app": "seerr", "title": title,
-                   "detail": f"by {who}" if who else "",
-                   "link": src_link("seerr", f"/{'tv' if r.get('type') == 'tv' else 'movie'}/{tmdb}") if tmdb else None})
-    # what people watched, from Dojo's own watch history
-    for r in history.recent(60):
-        mins = round(r["watched"] / 60)
-        via = "live TV" if r["via"] == "livetv" else "usenet"
-        done = r["via"] != "livetv" and r["runtime"] and r["position"] and r["position"] >= 0.9 * r["runtime"]
-        ev.append({"t": r["started"], "kind": "play", "app": "emby", "title": r["title"],
-                   "detail": f"{r['user']} on {r['device'] or r['client']} · {mins} min{' · to the end' if done else ''} · {via}"
-                             + (" · transcoding" if r["method"] == "transcoding" else "")
-                             + (f" · IPTV login {r['login']}" if r["login"] else ""),
-                   "link": src_link("emby", f"/web/index.html#!/item?id={r['item_id']}&serverId={r['server_id'] or ''}") if r["item_id"] else None})
-    ev.sort(key=lambda e: e["t"], reverse=True)
-    return jsonify(events=ev[:100])
 
 
 # ─────────────────────────────────────────────── backups and versions
@@ -1266,7 +1217,7 @@ def whats_new(repo, head, tags):
         return None
     if latest.get("sha") == head:
         return {"behind": False}
-    out = {"behind": True, "sha": latest.get("sha"), "restarted": False, "changes": [], "version": None, "apps": []}
+    out = {"behind": True, "sha": latest.get("sha"), "changes": [], "version": None, "apps": []}
     try:
         c = requests.get(f"https://api.github.com/repos/{repo}/compare/{head}...{latest['sha']}", timeout=8, headers=gh)
         if c.status_code != 404 and not c.ok:
@@ -1274,8 +1225,7 @@ def whats_new(repo, head, tags):
         commits = c.json().get("commits", []) if c.ok else None
     except (requests.RequestException, ValueError):
         return None
-    if commits is None:      # 404: this copy's commit isn't on GitHub any more, the history was started over
-        out["restarted"] = True
+    if commits is None:      # 404: this copy's commit isn't on GitHub: the latest change alone
         commits = [latest]
     for cm in reversed(commits[-30:]):
         lines = [l for l in (cm.get("commit", {}).get("message") or "").splitlines() if not TRAILER.match(l.strip())]
@@ -1989,9 +1939,8 @@ def episode_code(f):
 
 
 def release_of(f):
-    """The AIOStreams release a library file plays from, read from its symlink. AIOStreams links by
-    id (/mnt/aiostreams/usenet/by-id/<nzbHash>/<file number>/<file>) — that id is returned — or, in
-    older setups, by name (…/usenet/completed/<category>/<release>/…)."""
+    """The AIOStreams release a library file plays from, read from its symlink: AIOStreams links by
+    id (/mnt/aiostreams/usenet/by-id/<nzbHash>/<file number>/<file>), and that id is returned."""
     path = f.get("path") or ""
     if not path.startswith("/library/"):
         return None
@@ -1999,9 +1948,8 @@ def release_of(f):
         parts = Path(os.readlink(DATA / path.lstrip("/"))).parts
     except OSError:
         return None
-    for marker, at in (("by-id", 1), ("completed", 2)):
-        if marker in parts and len(parts) > parts.index(marker) + at:
-            return parts[parts.index(marker) + at]
+    if "by-id" in parts and len(parts) > parts.index("by-id") + 1:
+        return parts[parts.index("by-id") + 1]
     return None
 
 
@@ -2090,32 +2038,6 @@ def collect_library(env):
             "missing": {"episodes": wanted.get("totalRecords", len(missing_eps)), "episode_titles": missing_eps,
                         "movies": len(missing_movies), "movie_titles": missing_movies[:8]},
             "plays": plays}
-
-
-def now_block(sessions, aio_stats, livetv):
-    """Right now: viewers, how they play, and the usenet load behind it."""
-    viewers = [session_info(x) for x in sessions if x.get("NowPlayingItem")]
-    transcoding = sum(1 for v in viewers if v["how"] == "transcoding")
-    st = aio_stats or {}
-    live, pool = st.get("live") or {}, st.get("pool") or {}
-    used = sum(p.get("acquired", 0) for p in pool.get("providers", []))
-    cap = sum(p.get("max", 0) for p in pool.get("providers", []))
-    backup_share = sum(p.get("articleShare", 0) for p in st.get("providers", []) if p.get("isBackup"))
-    return {"sessions": viewers, "viewers": len(viewers), "transcoding": transcoding, "direct": len(viewers) - transcoding,
-                  "mbps": round((live.get("currentBytesPerSec") or 0) / 1e6, 1), "streams": live.get("activeStreams", 0),
-                  "connections": used, "connections_max": cap,
-                  "backup_share_pct": round(100 * backup_share) if st.get("providers") else None,
-                  "has_backup": any(p.get("isBackup") for p in st.get("providers", [])),
-                  "livetv": livetv}
-
-
-@app.get("/api/now")
-def api_now():
-    """Only what's playing and the usenet load behind it (Stats → Watching), not the whole /api/stack."""
-    env = env_read()
-    snap = live_snapshot(env)
-    stats = cached("aio-live", 5, lambda: aio_get("/usenet/stats?window=24h", env) or {})
-    return jsonify(now_block(snap["sessions"], stats, snap["livetv"]))
 
 
 @app.get("/api/stack")
@@ -2250,15 +2172,15 @@ def watch_for_push():
                     pending = set(fails)
             if n % 5 == 0 and _notifier[0].wanted("broken"):
                 # the VM itself: short of memory, an app growing towards its ceiling, swap held all day,
-                # DNS piling up, the disk filling — each said once, and again only after it cleared
+                # the disk filling — each said once, and again only after it cleared
                 sysw = {c["label"]: c["detail"] for c in shared_health(env)
-                        if c["status"] == "warn" and c["label"] in ("Waiting for memory", "Memory trend", "Swap", "DNS", "Disk")}
+                        if c["status"] == "warn" and c["label"] in ("Waiting for memory", "Memory trend", "Swap", "Disk")}
                 told = set(PUSH.seen("system", []))
                 fresh = [k for k in sysw if k not in told]
                 if fresh:
                     k = fresh[0]
                     notify("broken", {"Waiting for memory": "The VM is short of memory", "Memory trend": "An app keeps growing",
-                                      "Swap": "The VM is short of memory", "DNS": "DNS lookups piled up", "Disk": "The disk is filling up"}[k],
+                                      "Swap": "The VM is short of memory", "Disk": "The disk is filling up"}[k],
                            sysw[k], "/#server", tag="system")
                 if set(sysw) != told:
                     PUSH.mark("system", sorted(sysw))

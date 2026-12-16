@@ -433,17 +433,13 @@ compose() {
   [[ "${IPTV:-no}" == yes ]] && prof+=(--profile iptv)
   [[ "${REPORTS:-no}" == yes ]] && prof+=(--profile reports)
   # versions.env first: a *_TAG set in ninjarr.env overrides the tested version
-  AIOSTREAMS_IMAGE=$(enginefix_current) \
   docker compose --project-directory "$ROOT/compose" --env-file "$ROOT/versions.env" --env-file "$ENV_FILE" \
     "${files[@]}" "${prof[@]}" "$@"
 }
 
 compose_up() {
   step "Summoning the clan"
-  # AIOStreams with the fixed engine is built here, not pulled (lib/enginefix.sh)
-  local -a pull=()
-  enginefix_build && mapfile -t pull < <(compose config --services | grep -vx aiostreams)
-  if ! SOFT=1 spin "pulling images (the slow bit, ~5 GB the first time)" compose pull --ignore-buildable "${pull[@]}"; then
+  if ! SOFT=1 spin "pulling images (the slow bit, ~5 GB the first time)" compose pull --ignore-buildable; then
     # A registry (GitHub's, LinuxServer's, AWS's) hiccuped. Every version is pinned in versions.env,
     # so an image that is already here is exactly the right one; only a missing image is a problem.
     # Try each image once more on its own, so the message can name the ones that really failed.

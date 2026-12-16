@@ -129,9 +129,6 @@ function showLogin() {
 // five pages, each answering one question: does anything need me · are my files healthy · who
 // watched what · is the machine fine · how is it set up
 const PAGES = [["home", "Home", "home"], ["library", "Library", "library"], ["watching", "Watching", "stats"], ["server", "Server", "system"], ["settings", "Settings", "settings"]];
-// addresses from before 2.0 (bookmarks, health-check buttons, notifications) and where they live now
-const MOVED = { stats: "watching", "stats/watching": "watching", "stats/history": "watching/history", "stats/timeline": "watching",
-  "stats/files": "library", "stats/system": "server", "stats/playback": "watching/playback", system: "server" };
 function shell() {
   app.innerHTML = `<div class="shell">
   <nav class="rail" aria-label="Dojo">
@@ -153,7 +150,6 @@ function shell() {
 }
 // how: "push" (a click), "replace" (first load), "pop" (the browser's back/forward), "stay" (re-render)
 async function go(p, how = "push") {
-  if (MOVED[p]) { p = MOVED[p]; if (how !== "push") how = "replace"; }
   if (p.includes("/")) {
     const [page, sec] = p.split("/"); p = page;
     if (page === "watching" && sec === "history") { W.view = "history"; W.page = 1; }
@@ -162,7 +158,7 @@ async function go(p, how = "push") {
   }
   const asked = p;
   if (!PAGES.some(([id]) => id === p)) p = "home";
-  if (p !== asked && how !== "push") how = "replace";       // an old or unknown address: show the current one
+  if (p !== asked && how !== "push") how = "replace";       // an unknown address: show the current one
   if (S.dirty && S.page === "settings" && p !== "settings") {
     if (!(await ask({ title: "Leave without saving?", body: "Your changes in Settings aren't saved yet.", ok: "Leave" }))) {
       if (how === "pop") history.pushState(null, "", "#settings");
@@ -333,9 +329,6 @@ function fixButton(f) {
   if (f.open) return `<a class="btn" href="${esc(lanUrl(f.open) + (f.path || ""))}" target="_blank" rel="noopener">${esc(f.label)}</a>`;
   return "<span></span>";
 }
-// go to a page and open one of its sections ("settings/indexers")
-function goTo(where) { const [page, sec] = where.split("/"); S.openSection = sec; go(page); }
-const CHAIN_APP = { Request: "Seerr", Search: "Prowlarr", Grab: "Sonarr", Stream: "AIOStreams", Play: "Emby" };
 // apps by port on the address this page was opened with; the public name when Caddy serves it
 const lanUrl = port => `http://${location.hostname}:${port}`;
 
@@ -359,20 +352,6 @@ function jumpPad(a) {
   const url = x => location.protocol === "https:" && x.remote ? x.remote : lanUrl(x.port);
   return `<div class="sec"><h2>Your apps</h2><a href="#server" data-goto="server">Addresses →</a></div>
     <div class="jumppad">${list.map(x => `<a class="jump" href="${esc(url(x))}" target="_blank" rel="noopener" title="Open ${esc(x.name)}: ${esc(x.job || "")}">${appIcon(x.name, x.icon)}<span><b>${esc(x.name)}</b><small>${esc(x.job || "")}</small></span></a>`).join("")}</div>`;
-}
-function appsPanel(a) {
-  if (!a || !a.apps) return "";
-  const icon = id => `<svg aria-hidden="true"><use href="#i-${id}"/></svg>`;
-  const tile = x => `<div class="tile">
-      <a class="aname" href="${esc(lanUrl(x.port))}" target="_blank" rel="noopener">${appIcon(x.name, x.icon)}<span><b>${esc(x.name)}</b><span>${esc(x.job)}</span></span></a>
-      <div class="alinks">
-        <a class="lk" href="${esc(lanUrl(x.port))}" target="_blank" rel="noopener" title="At home">${icon("house")}${esc(location.hostname)}:${x.port}</a>
-        ${x.remote ? `<a class="lk ${x.home_only ? "" : "remote"}" href="${esc(x.remote)}" target="_blank" rel="noopener" title="${x.home_only ? "HTTPS, home network only" : "From anywhere"}">${icon(x.home_only ? "house" : "globe")}${esc(x.remote.replace("https://", ""))}</a>` : ""}
-      </div></div>`;
-  return `<h2>Your apps</h2><div class="tiles">${a.apps.filter(x => x.name !== "Dojo").map(tile).join("")}</div>
-    <p class="note">${a.user ? `Sign in to each as <b>${esc(a.user)}</b> with your ninjarr password. ` : ""}${a.domain
-      ? `<span class="where">${icon("house")} address at home</span> · <span class="where remote">${icon("globe")} address from anywhere, over HTTPS</span>`
-      : `These addresses work on your home network only. Add a domain in Settings → Away from home to reach Emby, Seerr and AIOStreams from outside.`}</p>`;
 }
 // Now playing: a card per stream (poster, who, where, how far, how it plays)
 function playingCards(now) {
@@ -413,8 +392,7 @@ async function collectTodos() {
       out.push({ page: "library", tag: "Library", title: `Is ${esc(r.title)} the right ${/S\d\dE\d\d/.test(r.title) ? "episode" : "movie"}?`,
         detail: `${esc(r.name)} says it's the wrong one${r.note ? `: “${esc(r.note)}”` : ""}. Only a person can tell: play a minute of it.`,
         actions: `<button class="btn primary" data-qjob="report-replace ${esc(r.id)}" title="Blocklist this release and fetch another">Replace</button> <button class="btn" data-qjob="report-dismiss ${esc(r.id)}" title="It's the right one: leave it">Keep</button>` });
-    const held = fc.paused === "off" ? "you asked to decide yourself (Settings → Damaged copies)"
-      : fc.paused === "engine" ? "AIOStreams runs without ninjarr's engine fix, so the release may be fine" : "today's automatic replacements are used up";
+    const held = fc.paused === "off" ? "you asked to decide yourself (Settings → Damaged copies)" : "today's automatic replacements are used up";
     for (const r of (fc.review || []).filter(r => r.check === "unclear" || r.check === "damaged"))
       out.push({ page: "library", tag: "Library", title: `${esc(r.title)} ${r.check === "damaged" ? "is damaged" : "may be damaged"}`,
         detail: r.check === "damaged" ? `It broke while playing and again when read from start to end. It isn't replaced by itself because ${held}. Replace fetches another copy now.`
@@ -590,7 +568,7 @@ function importInfo(r) {
   return { st, detail, fix };
 }
 
-// ───────────────────────── Library (requests and the library) and Stats (watching, history, timeline)
+// ───────────────────────── Library (requests and the library) and Watching (who watched what, history)
 // a page's period, remembered in this browser (a convenience: without it, the page starts at 7d)
 const pref = (k, d) => { try { return localStorage.getItem("dojo." + k) || d; } catch (_) { return d; } };
 const setPref = (k, v) => { try { localStorage.setItem("dojo." + k, v); } catch (_) {} };
@@ -751,7 +729,7 @@ function checksFold(d, P, broken) {
   const vn = k => verified.filter(v => v.result === k).length;
   const sum = [a && `AIOStreams checked ${plural(a.last_night, "release")} in 24 hours`,
     pending.length ? `${plural(pending.length, "file")} waiting for a full read` : "nothing waiting for a full read",
-    d.paused === "off" ? "replacing: you decide" : d.paused === "engine" ? `<span class="meh">replacing paused</span>` : ""].filter(Boolean).join(" · ");
+    d.paused === "off" ? "replacing: you decide" : ""].filter(Boolean).join(" · ");
   return fold("lib.checks", "Checks running", sum, `
     ${broken ? `<div class="task"><div><h3>${plural(broken, "file")} with parts missing or gone from usenet</h3><p>${P.items.map(x => `<span class="${x.dead ? "bad" : "meh"}">${src(x.link, esc(x.title))}</span>`).join(" · ")}${P.more ? ` <span class="meta">and ${P.more} more</span>` : ""}<br>AIOStreams has them replaced by itself; Replace does it now.</p></div>
       <div class="actions"><button class="btn" data-libs="sonarr/replace-broken radarr/replace-broken" data-confirm="replace">Replace ${broken}</button></div></div>` : ""}
@@ -766,8 +744,7 @@ function checksFold(d, P, broken) {
     <div class="wfacts">
       ${pending.length ? pending.map(r => `<span>${esc(r.title)} ${WHY[r.why] || WHY.other}: ${r.check === "reading" ? `being read now (since ${esc(when(r.check_at))})` : "waits its turn (starts when nobody is watching)"}</span>`).join("") : `<span>Nothing waiting to be read.</span>`}
       ${verified.length ? `<span>In 30 days: ${plural(verified.length, "file")} read in full, ${vn("fine")} played through and stayed, ${vn("replaced") + vn("manual") + vn("damaged")} broke</span>` : ""}
-      ${d.paused === "off" ? `<span>Damage found is not replaced by itself: it waits for you (Settings → Damaged copies).</span>`
-        : d.paused === "engine" ? `<span class="meh">Damage found is not replaced by itself while AIOStreams runs without ninjarr's engine fix.</span>` : ""}
+      ${d.paused === "off" ? `<span>Damage found is not replaced by itself: it waits for you (Settings → Damaged copies).</span>` : ""}
     </div>
     ${verified.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>File</th><th>Result</th><th>Took</th></tr></thead><tbody>
       ${verified.map(v => `<tr><td class="muted">${esc(when(v.at))}</td><td title="${esc(v.file)}">${esc(v.title)}<div class="muted small">${esc(v.file)}</div></td><td>${RESULT[v.result]}</td><td class="muted">${v.seconds >= 60 ? `${Math.round(v.seconds / 60)} min` : `${v.seconds} s`}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
@@ -995,8 +972,8 @@ function qualityNote(q) {
     <p class="cap">These players asked Emby for a lower quality than the file has, so Emby made a smaller copy while they watched. Only the player's own Emby app can change that: set its quality to the highest in its playback settings. Can't change one (a TV, a guest's phone)? Dismiss it and Home stops mentioning it.</p>`;
 }
 
-// Stats → System: the VM itself — not what's being watched. Right now, the last day or week,
-// each app against its memory ceiling and where it's heading, and DNS pile-ups if there were any.
+// Server: the VM itself — not what's being watched. Right now, the last day or week,
+// each app against its memory ceiling and where it's heading.
 const gbTxt = mb => mb == null ? "–" : mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 function spark(values, top) {
   const w = 132, h = 30, n = values.length, max = Math.max(top || 0, ...values.map(v => v || 0), 1);
@@ -1028,13 +1005,12 @@ function serverParts(d, addr = null) {
   const unit = S.swin === "7d" ? "3 hours" : "half hour";
   const chart = (title, cfg, cap) => `<div><h3 class="sub">${title}</h3><div class="panel wchart">${colChart({ labels: d.labels, height: 150, ...cfg })}<p class="cap">${cap}</p></div></div>`;
   const one = (name, k) => [{ name, color: "var(--s1)", values: d.series[k] }];
-  const dns = d.dns, oom = d.oom.filter(o => Date.now() / 1000 - o.at < 7 * 86400);
+  const oom = d.oom.filter(o => Date.now() / 1000 - o.at < 7 * 86400);
   const vol = mb => mb >= 1048576 ? `${(mb / 1048576).toFixed(1)} TB` : gbTxt(mb);
   const net = n => n ? `<span title="received · sent">↓ ${vol(n.in)} · ↑ ${vol(n.out)}</span>` : "–";
   // only what isn't fine; Home's health checks say the same, with their fixes
   const srvNeeds = [
     oom.length && [`${plural(oom.length, "app")} ran out of memory this week`, `${[...new Set(oom.map(o => esc(o.app_label || o.app || "")))].filter(Boolean).join(", ") || "An app"} hit ${oom.length === 1 ? "its" : "their"} memory limit and ${oom.length === 1 ? "was" : "were"} restarted. Apps below shows which one is close to its limit.`],
-    dns.piles_7d && [`Name lookups (DNS) piled up ${plural(dns.piles_7d, "time")} this week`, "Apps briefly couldn't reach each other. It often comes with memory running short; DNS pile-ups below has the details."],
     d.disk.state === "filling" && d.disk.to_full_days <= 30 && [`The disk is full in about ${d.disk.to_full_days} days`, `It grows ${gbTxt(d.disk.per_day)} a day. Old backups and Emby's converted files are the usual suspects.`],
   ].filter(Boolean);
   return {
@@ -1046,7 +1022,6 @@ function serverParts(d, addr = null) {
       <span>Each app has a memory limit; together they add up to <b>${gbTxt(d.ceilings_mb)}</b> of <b>${gbTxt(N.mem_total_mb)}</b>. That's fine: they rarely all peak at once</span>
       ${oom.length ? `<span class="meh">${plural(oom.length, "app")} hit ${oom.length === 1 ? "its" : "their"} memory limit and ${oom.length === 1 ? "was" : "were"} restarted this week</span>` : ""}
       ${d.housekeeping ? `<span>Old app versions left behind by updates are cleared once a day (the last week's are kept, for going back)${d.housekeeping.freed_mb >= 100 ? `; the last one (${when(d.housekeeping.at)}) freed <b>${gbTxt(d.housekeeping.freed_mb)}</b>` : ""}</span>` : ""}
-      ${dns.piles_7d ? `<span class="meh">Name lookups (DNS) piled up ${plural(dns.piles_7d, "time")} this week</span>` : ""}
     </div>`,
     charts: `<div class="wgrid">
       ${chart("Memory in use", { unit: "", suffix: " GB", series: one("In use", "mem") }, `The highest point in each ${unit}, in GB, out of ${gbTxt(N.mem_total_mb)}.`)}
@@ -1068,11 +1043,6 @@ function serverParts(d, addr = null) {
       <b>Trend</b>: whether the app's memory keeps creeping up, judged from the lowest it drops back to over two days or more.
       <b>CPU</b>: at the last reading; 100% is one full core.
       <b>Data in · out</b>: what the app received (↓) and sent (↑) in the last ${span}. AIOStreams' ↓ is what it downloaded from usenet, Emby's ↑ what went out to your players.</p>`,
-    dns: dns.piles_7d ? `    <p class="lead-s">Apps find each other and the internet through name lookups (DNS), which Docker answers. When too many wait at once, they fail until Docker catches up, and apps briefly can't reach each other. It often comes with memory running short.${waitShown ? " Compare with Waiting for memory above." : ""}</p>
-    <div class="wgrid"><div class="tablewrap"><table class="ptable"><thead><tr><th>Day</th><th>Pile-ups</th></tr></thead><tbody>
-      ${dns.days.map(x => `<tr><td>${esc(x.day)}</td><td class="num">${x.n}</td></tr>`).join("")}</tbody></table></div>
-      ${dns.names.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>Name looked up during them</th><th>Used by</th><th>Times</th></tr></thead><tbody>
-      ${dns.names.map(x => `<tr><td>${esc(x.name)}</td><td class="muted">${esc(x.who || "–")}</td><td class="num">${x.n}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>` : "",
     note: `    <p class="note">Measured every 5 minutes and kept for 7 days${d.since ? `, since ${esc(when(d.since))}` : ""}. Last reading ${esc(when(d.sampled))}.</p>`,
   };
 }
@@ -1541,7 +1511,7 @@ function settingsForm(s) {
       more: "Caddy, which already brings Emby and Seerr to your domain, passes the visits on to the app, with HTTPS. Point each name at your home like emby. and the others; the certificate comes by itself. Needs a domain under Away from home.",
       body: `<div id="sites">${(s.sites || []).map(x => siteEntry(x, false)).join("")}</div><div class="adder"><button type="button" class="btn" id="addsite">Add a web app</button></div>` },
     reports: { title: "Report a problem", lead: "A page where the people who watch can report a movie or episode that won't play, is in the wrong language, or is the wrong one.",
-      more: "They sign in with their Emby login. ninjarr checks the file, and they can have a copy replaced themselves, with no limit: an episode, its whole season or the whole series, and also when the check found nothing (“Replace anyway”). A wrong movie or episode can wait for you under Stats → Files. Every report and replacement shows there.",
+      more: "They sign in with their Emby login. ninjarr checks the file, and they can have a copy replaced themselves, with no limit: an episode, its whole season or the whole series, and also when the check found nothing (“Replace anyway”). A wrong movie or episode can wait for you under Library. Every report and replacement shows there.",
       body: `<label class="check"><input type="checkbox" name="reports" ${s.reports ? "checked" : ""}><span>Turn on the Report a problem page</span></label>
       <p class="small muted" style="margin:-6px 0 14px">On your home network at port 1338${s.domain ? `, and from anywhere at <b>help.${esc(s.domain)}</b> (point that name at your home like emby.)` : `; with a domain under Away from home, also from anywhere at help.<i>domain</i>`}. Share that address with the people who watch.</p>` },
     damaged: { title: "Damaged copies", lead: "When a file breaks while someone plays it, ninjarr reads it once from start to end. If it breaks there too, Sonarr or Radarr fetch another copy by themselves.",
@@ -1823,7 +1793,6 @@ function newsPanel(n, cur) {
   const body = t => esc(t).split("\n").map(l => l.trim()).filter(Boolean).join("<br>");
   return `<div class="panel news"><div class="news-head"><h3>What's new${n.version && n.version !== cur ? ` in ${esc(n.version)}` : ""}</h3>
       <span class="muted small">${plural(n.changes.length, "change")}</span></div>
-    ${n.restarted ? `<p class="small muted" style="margin:0 0 10px">ninjarr's history was started over, so this is the latest release note rather than every change since yours.</p>` : ""}
     <ul class="news-list">${n.changes.map(c => `<li>${c.body ? `<details><summary><b>${esc(c.title)}</b></summary><p>${body(c.body)}</p></details>` : `<b>${esc(c.title)}</b>`}
       <span class="muted small">${c.when ? esc(when(c.when).split(",")[0]) : ""}</span></li>`).join("")}</ul>
     ${n.apps.length ? `<p class="small" style="margin:12px 0 0"><span class="muted">New app versions:</span> ${n.apps.map(a => `${esc(a.app)} <span class="tag">${esc(a.from)}</span> → <span class="tag">${esc(a.to)}</span>`).join(" · ")}</p>` : ""}
@@ -1929,11 +1898,11 @@ async function pageServer() {
 
     ${X ? `<div class="now" style="margin-top:18px">${X.mem}${X.disk}
       <div><b>${b.visible === false ? "–" : last ? esc(when(last.mtime)) : "None yet"}</b><span>${b.visible === false ? "backups are kept outside ninjarr's folder" : last ? `last backup · ${plural(list.length, "kept", "kept")}${dr && dr.ok === true ? " · copied to Google Drive" : ""}` : "no backup yet: Back up now makes the first"}</span></div></div>`
-      : `<div class="empty"><h3 class="sub">No readings yet</h3><p>The server measures itself every 5 minutes; the first numbers show here shortly after an update.</p></div>`}
+      : `<div class="empty"><h3 class="sub">No readings yet</h3><p>The server measures itself every 5 minutes; the first numbers show here shortly after setup.</p></div>`}
     ${mine.length ? `<div class="sec"><h2>Needs you</h2></div>${todoList(mine, false)}` : ""}
     <div class="sec"><h2>Details</h2></div><div class="foldlist">
     ${X ? fold("server.apps", "Apps", X.appsSum + " · addresses, memory and data", appsTable) : ""}
-    ${X ? fold("server.charts", `Usage over ${S.swin === "7d" ? "7 days" : "24 hours"}`, "memory, CPU and network", `<div class="seg sm" role="group" aria-label="Period" style="margin:12px 0">${["24h", "7d"].map(x => `<button data-sw="${x}" aria-pressed="${x === S.swin}">${x}</button>`).join("")}</div>${X.facts}${X.charts}${X.dns ? `<h3 class="sub">Name lookups (DNS) piling up</h3>${X.dns}` : ""}`) : ""}
+    ${X ? fold("server.charts", `Usage over ${S.swin === "7d" ? "7 days" : "24 hours"}`, "memory, CPU and network", `<div class="seg sm" role="group" aria-label="Period" style="margin:12px 0">${["24h", "7d"].map(x => `<button data-sw="${x}" aria-pressed="${x === S.swin}">${x}</button>`).join("")}</div>${X.facts}${X.charts}`) : ""}
     ${fold("system.backups", "Backups", b.visible === false ? "kept outside ninjarr's folder" : list.length ? `${plural(list.length, "backup")} · latest: ${esc(when(list[0].mtime))}${dr && dr.ok === true ? " · copied to Google Drive" : ""}` : "none yet", `
     ${b.visible === false ? `<div class="empty"><h3>Backups are kept elsewhere</h3><p>They go to a folder outside ninjarr's data folder, so Dojo can't list them.</p></div>`
       : list.length ? `<div class="panel"><ul class="list blist">${list.map(x => `

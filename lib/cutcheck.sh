@@ -6,14 +6,12 @@
 # there that still breaks while it plays: a part that holds zeros, or pieces that don't fit together.
 # AIOStreams logs it when it serves such a spot, with the file's size (not its name). ninjarr reads
 # that log every 5 minutes (from host-status) and puts each file that broke on a list. A log line
-# alone isn't proof (a fetch that failed once looks the same, and AIOStreams' own engine had a fault
-# that made good releases break, see lib/enginefix.sh), so every file on the list is
-# then read once from start to end through Emby's own ffmpeg, in the background, one file at a time
+# alone isn't proof (a fetch that failed once looks the same), so every file on the list is then
+# read once from start to end through Emby's own ffmpeg, in the background, one file at a time
 # and only while nobody watches. Only a file that breaks there too is replaced on its own: its
 # release is marked failed in Sonarr/Radarr (which blocklists it), the file leaves the library and
-# another release is searched for. At most 10 a day, and never while AUTO_REPLACE='no' or while
-# AIOStreams runs an engine ninjarr knows is faulty: then the file waits for you in Dojo, with
-# Replace and Keep. Replace (job replace-file) does the same by hand; Keep (job keep-file) leaves it.
+# another release is searched for. At most 10 a day, and never while AUTO_REPLACE='no': then the
+# file waits for you in Dojo, with Replace and Keep. Replace (job replace-file) does the same by hand; Keep (job keep-file) leaves it.
 #
 # .state/cutcheck.review   at<TAB>id<TAB>path<TAB>target<TAB>why   (files that broke while playing:
 #                          read in full next; the ones that can't be settled wait for you. why:
@@ -23,7 +21,7 @@
 # .state/cutcheck.checked  at<TAB>ok|replaced|manual<TAB>path<TAB>target   (settled files, 30 days)
 # .state/cutcheck.failed   app grabId at   (grabs marked failed, so a season pack is marked once; 90 days)
 # .state/cutcheck.tsv      at<TAB>app<TAB>replaced|manual<TAB>title<TAB>file<TAB>playback|report|you   (for Dojo, 30 days)
-# .state/cutcheck.paused   why nothing is replaced on its own now: off | engine (no file: it is)
+# .state/cutcheck.paused   off: nothing is replaced on its own now (AUTO_REPLACE='no'; no file: it is)
 # .state/cutcheck.logat    up to when AIOStreams' log was read for zeros
 # .state/cutcheck.breaks   epoch<TAB>size<TAB>offset   (AIOStreams' "lost the structure" lines, 15 minutes)
 
@@ -88,21 +86,8 @@ cut_replaced_today() {
     "$ROOT/.state/cutcheck.tsv" 2>/dev/null | wc -l
 }
 
-# cut_paused — why nothing is replaced on its own now (prints off or engine), fails when it is.
-# engine: AIOStreams' engine has the fault that breaks good releases at every join (lib/enginefix.sh
-# found it in this AIOStreams version), yet AIOStreams runs without ninjarr's fixed image
-# (ENGINE_FIX='no', or the build failed): a file that breaks then isn't the release's fault.
-cut_paused() {
-  local line img run
-  [[ "${AUTO_REPLACE:-yes}" == no ]] && { printf 'off'; return 0; }
-  [[ -s "$ROOT/.state/enginefix" ]] && read -r line <"$ROOT/.state/enginefix" || return 1
-  [[ "$line" == "$(enginefix_tag) "*" fix" ]] || return 1
-  command -v docker >/dev/null || return 1
-  run=$(docker inspect -f '{{.Config.Image}}' aiostreams 2>/dev/null) || return 1
-  img=$(enginefix_image)
-  [[ "$run" == "$img" ]] && return 1
-  printf 'engine'
-}
+# cut_paused — prints "off" when nothing is replaced on its own (AUTO_REPLACE='no'), fails otherwise
+cut_paused() { [[ "${AUTO_REPLACE:-yes}" == no ]] && printf 'off'; }
 
 # cut_replace LINK [nosearch] — prints "replaced|manual|gone<TAB>title<TAB>app"; fails when the app can't be asked
 cut_replace() {
@@ -112,7 +97,7 @@ cut_replace() {
   arr_use "$app"
   [[ -n "${API_KEY:-}" ]] || return 1
   if [[ $app == sonarr ]]; then
-    media=$(api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .id) // empty') || return 1
+    media=$(arr_series_of "$p") || return 1
     [[ -n "$media" ]] || { printf 'gone\t%s\t%s\n' "${link##*/}" "$app"; return 0; }
     fid=$(api GET "$BASE/episodefile?seriesId=$media" | jq -r --arg p "$p" 'first(.[] | select(.path == $p) | .id) // empty') || return 1
     [[ -n "$fid" ]] || { printf 'gone\t%s\t%s\n' "${link##*/}" "$app"; return 0; }
@@ -165,7 +150,7 @@ cut_replace_scope() {
   fi
   arr_use sonarr
   [[ -n "${API_KEY:-}" ]] || return 1
-  sid=$(api GET "$BASE/series" | jq -r --arg p "$p" 'first(.[] | select(.path as $s | $p | startswith($s + "/")) | .id) // empty') || return 1
+  sid=$(arr_series_of "$p") || return 1
   [[ -n "$sid" ]] || { printf 'gone\t%s\tsonarr\t%s\n' "${link##*/}" "$link"; return 0; }
   files=$(api GET "$BASE/episodefile?seriesId=$sid") || return 1
   sn=$(jq -r --arg p "$p" 'first(.[] | select(.path == $p) | .seasonNumber) // empty' <<<"$files")

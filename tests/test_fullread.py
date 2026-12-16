@@ -32,7 +32,7 @@ def setup(tmp, verdict, sessions="[]", zeros=""):
 
 
 def run(tmp, data, fn="verify_files"):
-    script = f'''. "{LIB}/cutcheck.sh"; . "{LIB}/reports.sh"
+    script = f'''. "{LIB}/cutcheck.sh"; . "{LIB}/arr.sh"; . "{LIB}/reports.sh"; . "{LIB}/arr.sh"
 {FAKE}
 ROOT="{tmp}"; NINJARR_DATA="{data}"
 {fn}'''
@@ -108,7 +108,7 @@ def test_keep_or_replace_by_hand_drops_the_full_read_state(tmp_path):
 def test_auto_replace_off_damage_waits_for_you(tmp_path):
     data, link = setup(tmp_path, "broken 12")
     script_env = "AUTO_REPLACE=no; "
-    script = f'''. "{LIB}/cutcheck.sh"; . "{LIB}/reports.sh"
+    script = f'''. "{LIB}/cutcheck.sh"; . "{LIB}/arr.sh"; . "{LIB}/reports.sh"; . "{LIB}/arr.sh"
 {FAKE}
 ROOT="{tmp_path}"; NINJARR_DATA="{data}"; {script_env}
 verify_files'''

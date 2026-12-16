@@ -16,7 +16,7 @@ def test_the_pattern_finds_a_title_however_it_is_written():
              "firefly_wedding_s01e10", "Firefly.Wedding.2026.S01E10.German", "Firefly Wedding (2026) - S01E10"]
     got = bash(f'grep -ciE -- "{pat}"', "\n".join(names + ["Firefly.Wedding.S01E07", "Other.Show.S01E10"]) + "\n")
     assert got.strip() == str(len(names))
-    assert bash('''dbg_pattern "Bob's Burgers"''') and bash(f'grep -ciE -- "$(dbg_pattern "Bob\'s Burgers")"', "Bobs.Burgers.S01E01\n").strip() == "1"
+    assert bash('''dbg_pattern "Bob's Burgers"''') and bash('grep -ciE -- "$(dbg_pattern "Bob\'s Burgers")"', "Bobs.Burgers.S01E01\n").strip() == "1"
 
 
 def test_keys_passwords_mail_and_public_addresses_are_blanked():

@@ -15,7 +15,6 @@
 # Sonarr/Radarr finished replacing it and no library file points at it any more.
 #
 # .state/libcheck.json   the numbers Dojo → Library shows
-# .state/libcheck.since  epoch ms: when ninjarr first asked for full checks (earlier ones were samples)
 # .state/libcheck.asked  epoch s: the last "Check whole library"
 
 
@@ -31,12 +30,10 @@ LIBCHECK_MINE="origin = 'sabnzbd' AND status IN ('available', 'degraded')
 
 LIBCHECK_PARKED=253402300799000   # next_check_at of a parked release: the year 9999, so never
 
-# libcheck_inuse — the releases library files point at: by-id/<hash>, or completed/<category>/<name>
+# libcheck_inuse — the releases library files point at (their links end in by-id/<hash>/…)
 libcheck_inuse() {
-  find "$NINJARR_DATA/library" -type l -printf '%l\n' 2>/dev/null | awk -F/ '
-    { for (i = 1; i < NF; i++) {
-        if ($i == "by-id") { print $(i + 1); next }
-        if ($i == "completed" && i + 2 <= NF) { print $(i + 2); next } } }' | sort -u
+  find "$NINJARR_DATA/library" -type l -printf '%l\n' 2>/dev/null \
+    | awk -F/ '{ for (i = 1; i < NF; i++) if ($i == "by-id") { print $(i + 1); next } }' | sort -u
 }
 
 # libcheck_park DB — replaced releases nothing points at: no more checks (kept, still marked damaged)
@@ -49,20 +46,14 @@ libcheck_park() {
           WHERE origin = 'sabnzbd' AND status IN ('degraded', 'failed')
             AND json_extract(arr_link, '\$.repair.state') = 'done'
             AND COALESCE(next_check_at, 0) <> $LIBCHECK_PARKED AND COALESCE(protected, 0) = 0
-            AND nzb_hash NOT IN (SELECT k FROM inuse) AND COALESCE(name, '') NOT IN (SELECT k FROM inuse);
+            AND nzb_hash NOT IN (SELECT k FROM inuse);
         SELECT changes();"
   sqlite3 "$db" ".timeout 15000" "$sql" 2>>"${LOG:-/dev/null}"
 }
 
-libcheck_since() {
-  local f="$ROOT/.state/libcheck.since"
-  [[ -s "$f" ]] || echo "$(( $(date +%s) * 1000 ))" >"$f"
-  cat "$f"
-}
-
 # libcheck_summary — what AIOStreams' check did, for Dojo
 libcheck_summary() {
-  local db out now since asked night window row recent
+  local db out now asked night window row recent
   db=$(libcheck_db) || return 0
   mkdir -p "$ROOT/.state"
   out="$ROOT/.state/libcheck.json"
@@ -70,12 +61,12 @@ libcheck_summary() {
   libcheck_park "$db" >/dev/null || true
   parked=$(libcheck_q "$db" "SELECT COUNT(*) FROM usenet_library WHERE next_check_at = $LIBCHECK_PARKED") || parked=0
   [[ "$parked" =~ ^[0-9]+$ ]] || parked=0
-  now=$(( $(date +%s) * 1000 )); since=$(libcheck_since)
+  now=$(( $(date +%s) * 1000 ))
   asked=$(cat "$ROOT/.state/libcheck.asked" 2>/dev/null || echo 0); [[ "$asked" =~ ^[0-9]+$ ]] || asked=0
   night=$(( now - 86400000 )); window=$(( now - 30 * 86400000 ))
   row=$(libcheck_q "$db" "SELECT
       COUNT(*),
-      COALESCE(SUM(last_checked_at >= $since), 0),
+      COALESCE(SUM(last_checked_at > 0), 0),
       COALESCE(SUM(last_checked_at >= $(( asked * 1000 )) AND $asked > 0), 0),
       COALESCE(SUM((next_check_at IS NULL OR next_check_at <= $now) AND nzb_url IS NOT NULL), 0),
       COALESCE(SUM(last_checked_at >= $night), 0),
@@ -93,10 +84,10 @@ libcheck_summary() {
   IFS=$'\t' read -r total full swept due lastnight degraded last <<<"$row"
   [[ "$total" =~ ^[0-9]+$ ]] || return 0
   printf '%s\n' "$recent" | jq -s \
-    --argjson at "$now" --argjson since "$since" --argjson asked "$(( asked * 1000 ))" \
+    --argjson at "$now" --argjson asked "$(( asked * 1000 ))" \
     --argjson total "$total" --argjson full "$full" --argjson swept "$swept" --argjson due "$due" \
     --argjson night "$lastnight" --argjson degraded "$degraded" --argjson last "$last" --argjson parked "$parked" \
-    '{at: $at, since: $since, asked: $asked, releases: $total, checked: $full, swept: $swept,
+    '{at: $at, asked: $asked, releases: $total, checked: $full, swept: $swept,
       due: $due, last_night: $night, degraded: $degraded, last_check: $last, parked: $parked,
       repairs: map(select(type == "object"))}' >"$out.tmp" 2>>"${LOG:-/dev/null}" && mv -f "$out.tmp" "$out"
 }
@@ -108,7 +99,6 @@ check_library() {
   date +%s >"$ROOT/.state/libcheck.asked"
   db=$(libcheck_db) || { warn "AIOStreams' database isn't there — is AIOStreams set up?"; return 0; }
   command -v sqlite3 >/dev/null || die "sqlite3 is missing — run ./bootstrap.sh once, it installs it"
-  libcheck_since >/dev/null
   # due now, so AIOStreams' check works through all of them (a dead one is never checked again: left out)
   n=$(sqlite3 "$db" ".timeout 15000" "UPDATE usenet_library SET next_check_at = 0
         WHERE $LIBCHECK_MINE AND nzb_url IS NOT NULL; SELECT changes();" 2>>"$LOG") \
