@@ -96,3 +96,25 @@ report_lang_find "{data}/library/tv/Show/Season 1/e02.mkv" "$1"'''
         out = subprocess.run(["bash", "-c", script, "x", scope], capture_output=True, text=True, check=True).stdout
         assert out.strip() == "2"
         assert calls.read_text().splitlines()[-1] == q
+
+
+def queue_replace(tmp, emby_user):
+    """run_reports with one replace press in the queue; Emby answers /Users/<id> with emby_user (None: fails)."""
+    rid, uid = "8" * 16, "a" * 32
+    d = tmp / ".state" / "reports"
+    (d / "out").mkdir(parents=True)
+    (d / "queue").mkdir()
+    (d / "out" / f"{rid}.json").write_text(json.dumps({"id": rid, "user": uid, "item": "1", "status": "done", "link": "/t"}))
+    (d / "queue" / f"{rid}-replace").write_text(json.dumps({"action": "replace", "id": rid, "user": uid, "scope": "episode"}))
+    answer = "return 1" if emby_user is None else f"echo '{json.dumps(emby_user)}'"
+    script = f'''ROOT="{tmp}"; . "{LIB}/reports.sh"
+report_emby() {{ {answer}; }}
+report_replace() {{ echo "REPLACED $1"; }}
+run_reports'''
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True).stdout
+
+
+def test_a_replace_from_a_disabled_or_gone_emby_user_is_refused(tmp_path):
+    assert "REPLACED" in queue_replace(tmp_path / "a", {"Id": "a" * 32, "Policy": {"IsDisabled": False}})
+    assert "refused" in queue_replace(tmp_path / "b", {"Id": "a" * 32, "Policy": {"IsDisabled": True}})
+    assert "refused" in queue_replace(tmp_path / "c", None)

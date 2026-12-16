@@ -38,6 +38,7 @@ import story
 import sysstats
 import upstream
 from flask import Flask, Response, abort, jsonify, request, send_file, session
+from flask.sessions import SecureCookieSessionInterface
 
 
 LANGUAGES = ["German", "French", "Spanish", "Italian", "Dutch", "Portuguese", "Polish", "Swedish", "Danish",
@@ -88,7 +89,14 @@ def secret_key():
     return f.read_text().strip()
 
 
+class Sessions(SecureCookieSessionInterface):
+    """Opened over HTTPS (dojo.<domain>, through Caddy), the cookie is marked Secure: never sent unencrypted."""
+    def get_cookie_secure(self, app):
+        return request.headers.get("X-Forwarded-Proto") == "https" and request.remote_addr == caddy_addr()
+
+
 app.secret_key = secret_key()
+app.session_interface = Sessions()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", PERMANENT_SESSION_LIFETIME=30 * 86400)
 _failures = {}
 
@@ -152,7 +160,7 @@ def api_apps():
         rows.append(("Report a problem", 1338, "for the people who watch", "help"))
     apps = [{"name": n, "port": p, "job": j,
              "icon": "/static/icon-192.png" if n in ("Dojo", "Report a problem") else f"/api/appicon/{n.lower()}",
-             "remote": f"https://{sub}.{domain}" if sub and domain else None, "home_only": sub == "dojo"}
+             "remote": f"https://{sub}.{domain}" if sub and domain else None, "home_only": sub in ("dojo", "stream")}
             for n, p, j, sub in rows]
     return jsonify(ok=True, domain=domain, iptv=iptv, user=env.get("ADMIN_USER", ""), apps=apps)
 
@@ -741,8 +749,8 @@ def build_updates(b, env):
         pw = b.get("admin_password") or ""
         if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
             raise ValueError("username: letters, digits, dot, dash and underscore only")
-        if len(pw) < 8 or "," in pw or pw != pw.strip():
-            raise ValueError("password: 8+ characters, no comma, no space at either end")
+        if len(pw) < 12 or "," in pw or pw != pw.strip():     # Emby's and Seerr's logins face the internet with it
+            raise ValueError("password: 12+ characters, no comma, no space at either end")
         u["ADMIN_USER"], u["ADMIN_PASSWORD"] = user, pw
     tz = (b.get("tz") or "").strip()
     if tz:

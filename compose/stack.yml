@@ -12,6 +12,10 @@
 # Every app has a memory ceiling (mem_limit, e.g. EMBY_MEM='8g' in ninjarr.env to change one): an
 # app that runs away is stopped and restarted by Docker, instead of the whole VM running out of
 # memory and freezing. Dojo shows which app it was.
+#
+# Every port is published on IPv4 only (0.0.0.0:…). Over IPv6, Docker would pass a visitor on
+# through its own proxy with a home-network address, so Caddy's "home network only" check (Dojo,
+# stream., Other web apps) couldn't tell the internet from home.
 # No image comes from Docker Hub (lscr.io, ghcr.io and AWS ECR Public only), so a fresh install
 # never runs into Docker Hub's anonymous pull limit.
 
@@ -41,7 +45,7 @@ services:
     env_file: [../.state/aiostreams.env]
     environment:
       TZ: ${TZ}
-    ports: ["3000:3000"]
+    ports: ["0.0.0.0:3000:3000"]
     volumes:
       - ${NINJARR_DATA}/appdata/aiostreams:/app/data
       - ${NINJARR_DATA}/stream:/mnt:rshared
@@ -55,7 +59,7 @@ services:
     container_name: prowlarr
     mem_limit: ${PROWLARR_MEM:-1g}
     memswap_limit: ${PROWLARR_MEM:-1g}
-    ports: ["9696:9696"]
+    ports: ["0.0.0.0:9696:9696"]
     volumes:
       - ${NINJARR_DATA}/appdata/prowlarr:/config
 
@@ -65,7 +69,7 @@ services:
     container_name: sonarr
     mem_limit: ${SONARR_MEM:-2g}
     memswap_limit: ${SONARR_MEM:-2g}
-    ports: ["8989:8989"]
+    ports: ["0.0.0.0:8989:8989"]
     volumes:
       - ${NINJARR_DATA}/appdata/sonarr:/config
       - ${NINJARR_DATA}/library:/library
@@ -78,7 +82,7 @@ services:
     container_name: radarr
     mem_limit: ${RADARR_MEM:-2g}
     memswap_limit: ${RADARR_MEM:-2g}
-    ports: ["7878:7878"]
+    ports: ["0.0.0.0:7878:7878"]
     volumes:
       - ${NINJARR_DATA}/appdata/radarr:/config
       - ${NINJARR_DATA}/library:/library
@@ -91,7 +95,7 @@ services:
     container_name: bazarr
     mem_limit: ${BAZARR_MEM:-2g}
     memswap_limit: ${BAZARR_MEM:-2g}
-    ports: ["6767:6767"]
+    ports: ["0.0.0.0:6767:6767"]
     volumes:
       - ${NINJARR_DATA}/appdata/bazarr:/config
       - ${NINJARR_DATA}/library:/library
@@ -104,7 +108,7 @@ services:
     container_name: emby
     mem_limit: ${EMBY_MEM:-6g}
     memswap_limit: ${EMBY_MEM:-6g}
-    ports: ["8096:8096"]
+    ports: ["0.0.0.0:8096:8096"]
     volumes:
       - ${NINJARR_DATA}/appdata/emby:/config
       - ${NINJARR_DATA}/library:/library:ro
@@ -122,7 +126,7 @@ services:
     networks: [ninjarr]
     environment:
       TZ: ${TZ}
-    ports: ["5055:5055"]
+    ports: ["0.0.0.0:5055:5055"]
     volumes:
       - ${NINJARR_DATA}/appdata/seerr:/app/config
     depends_on: [emby, sonarr, radarr]
@@ -136,7 +140,7 @@ services:
     memswap_limit: ${DOJO_MEM:-1g}
     restart: unless-stopped
     networks: [ninjarr]
-    ports: ["1337:5000"]
+    ports: ["0.0.0.0:1337:5000"]
     environment:
       TZ: ${TZ}            # the watch history's hours and days in your time zone
     volumes:
@@ -163,7 +167,7 @@ services:
     restart: unless-stopped
     networks: [ninjarr]
     profiles: [reports]
-    ports: ["1338:5001"]
+    ports: ["0.0.0.0:1338:5001"]
     command: ["python3", "report.py"]
     environment:
       TZ: ${TZ}
@@ -184,7 +188,7 @@ services:
     restart: unless-stopped
     networks: [ninjarr]
     profiles: [iptv]
-    ports: ["9191:9191"]
+    ports: ["0.0.0.0:9191:9191"]
     environment:
       DISPATCHARR_ENV: aio
       REDIS_HOST: localhost
@@ -202,7 +206,7 @@ services:
     restart: unless-stopped
     networks: [ninjarr]
     profiles: [proxy]
-    ports: ["80:80", "443:443", "443:443/udp"]
+    ports: ["0.0.0.0:80:80", "0.0.0.0:443:443", "0.0.0.0:443:443/udp"]
     volumes:
       # a folder, not the file itself: rewriting a single bind-mounted file replaces its inode and
       # the container keeps reading the old one

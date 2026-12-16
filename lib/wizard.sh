@@ -30,8 +30,9 @@ wizard() {
     if [[ "$pw" == *"'"* || "$pw" == *","* || "$pw" =~ ^[[:space:]] || "$pw" =~ [[:space:]]$ ]]; then
       warn "the password can't contain ' or , or start/end with a space"; pw=""; continue
     fi
-    if (( ${#pw} < 8 )); then warn "use at least 8 characters"; pw=""; continue; fi
     [[ -n "${ADMIN_PASSWORD:-}" && "$pw" == "$ADMIN_PASSWORD" ]] && break
+    # Emby's and Seerr's logins face the internet with it
+    if (( ${#pw} < 12 )); then warn "use at least 12 characters"; pw=""; continue; fi
     ask_secret pw2 "same password again"
     [[ "$pw" == "$pw2" ]] && break
     warn "the two didn't match — once more"; pw=""; pw2=""
@@ -167,9 +168,9 @@ wizard() {
 
   # ── domain
   heading "Remote access (optional)"
-  note "With a domain, Caddy serves Emby, Seerr and AIOStreams over HTTPS with automatic"
-  note "certificates. You need DNS records for emby./request./stream.<domain> pointing at this"
-  note "machine and ports 80 and 443 forwarded to it. Leave empty for home-network only."
+  note "With a domain, Caddy serves Emby and Seerr over HTTPS with automatic certificates"
+  note "(AIOStreams too, at home only). You need DNS records for emby./request./stream.<domain>"
+  note "pointing at this machine and ports 80 and 443 forwarded to it. Leave empty for home-network only."
   ask DOMAIN_IN "domain" "${DOMAIN:-}"
   env_set DOMAIN "${DOMAIN_IN#*://}"
   if [[ -n "$DOMAIN" ]]; then

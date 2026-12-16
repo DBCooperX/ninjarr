@@ -278,21 +278,61 @@ write_caddyfile() {
     printf '# no domain configured — Caddy is not started\n' >"$f"
     return 0
   fi
-  names="emby.$DOMAIN, request.$DOMAIN, stream.$DOMAIN"
+  names="emby.$DOMAIN, request.$DOMAIN, stream.$DOMAIN (home network only)"
+  # every site: browsers stay on HTTPS (HSTS), and each visit is logged (appdata/caddy/data/logs/
+  # access.log, 5 × 10 MB, not in backups), so guessing at a login leaves a trace. Emby's players put
+  # their key in the address or a header: it is blanked before it's written.
   cat >"$f.tmp" <<EOF
 {
 	email $ACME_EMAIL
 }
 
+(site) {
+	header Strict-Transport-Security "max-age=31536000"
+	log {
+		output file /data/logs/access.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace api_key REDACTED
+					replace X-Emby-Token REDACTED
+					replace x-emby-token REDACTED
+					replace X-MediaBrowser-Token REDACTED
+					replace access_token REDACTED
+				}
+				request>headers>X-Emby-Token delete
+				request>headers>X-Emby-Authorization delete
+				request>headers>X-Mediabrowser-Token delete
+				request>headers>Authorization delete
+			}
+		}
+	}
+}
+
+(home_only) {
+	@outside not remote_ip private_ranges
+	respond @outside "{args[0]} only answers on the home network." 403
+}
+
 emby.$DOMAIN {
+	import site
 	reverse_proxy emby:8096
 }
 
 request.$DOMAIN {
+	import site
 	reverse_proxy seerr:5055
 }
 
+# AIOStreams: its dashboard takes the admin login, and nothing outside needs it (Sonarr and Radarr
+# reach it inside the stack)
 stream.$DOMAIN {
+	import site
+	import home_only AIOStreams
 	reverse_proxy aiostreams:3000
 }
 EOF
@@ -302,8 +342,8 @@ EOF
     cat >>"$f.tmp" <<EOF
 
 dojo.$DOMAIN {
-	@outside not remote_ip private_ranges
-	respond @outside "Dojo only answers on the home network." 403
+	import site
+	import home_only Dojo
 	reverse_proxy dojo:5000
 }
 EOF
@@ -311,7 +351,7 @@ EOF
   fi
   if [[ "${REPORTS:-no}" == yes ]]; then
     # the "Report a problem" page, for the people who watch: Emby login, no admin powers
-    printf '\nhelp.%s {\n\treverse_proxy reports:5001\n}\n' "$DOMAIN" >>"$f.tmp"
+    printf '\nhelp.%s {\n\timport site\n\treverse_proxy reports:5001\n}\n' "$DOMAIN" >>"$f.tmp"
     names+=", help.$DOMAIN"
   fi
   caddy_extra_sites >>"$f.tmp"
@@ -328,7 +368,7 @@ EOF
 # the Caddyfile; anything else is left out with a warning. The names it added go to $f.tmp.names.
 caddy_extra_sites() {
   local host target home proto addr port added=""
-  local seen=" emby.$DOMAIN request.$DOMAIN stream.$DOMAIN dojo.$DOMAIN "
+  local seen=" emby.$DOMAIN request.$DOMAIN stream.$DOMAIN dojo.$DOMAIN help.$DOMAIN "
   local name_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
   local target_re='^(https?://)?([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?):([0-9]{1,5})$'
   if ! jq -e 'type == "array"' <<<"${PROXY_SITES:-[]}" >/dev/null 2>&1; then
@@ -341,10 +381,8 @@ caddy_extra_sites() {
     if (( port < 1 || port > 65535 )); then warn "other web app $host: '$target' isn't address:port — left out" >&2; continue; fi
     proto=${BASH_REMATCH[1]}; addr=${target#"$proto"}
     seen+="$host "
-    printf '\n%s {\n' "$host"
-    if [[ "$home" == true ]]; then
-      printf '\t@outside not remote_ip private_ranges\n\trespond @outside "This app only answers on the home network." 403\n'
-    fi
+    printf '\n%s {\n\timport site\n' "$host"
+    [[ "$home" == true ]] && printf '\timport home_only "This app"\n'
     if [[ "$proto" == https:// ]]; then
       # apps at home that speak HTTPS mostly carry a self-made certificate, so it isn't checked
       printf '\treverse_proxy https://%s {\n\t\ttransport http {\n\t\t\ttls_insecure_skip_verify\n\t\t}\n\t}\n' "$addr"

@@ -12,11 +12,13 @@ import os
 import re
 import secrets
 import socket
+import threading
 import time
 from pathlib import Path
 
 import requests
-from flask import Flask, Response, jsonify, request, session
+from flask import Flask, Response, g, jsonify, request, session
+from flask.sessions import SecureCookieSessionInterface
 
 EMBY = os.environ.get("EMBY_URL", "http://emby:8096")
 QUEUE = Path(os.environ.get("REPORTS_QUEUE", "/reports/queue"))
@@ -27,6 +29,8 @@ T = 8
 
 LANGUAGE = os.environ.get("PREFERRED_LANGUAGE", "German")
 LOCK_AFTER, LOCK_MIN = 5, 15
+SIGNED_IN_DAYS = 30
+RECHECK = 60            # seconds before Emby is asked again whether a sign-in still holds
 ID = re.compile(r"[0-9a-f]{1,32}")
 REPORT_ID = re.compile(r"[0-9a-f]{16}")
 KINDS = ("stops", "language", "wrong")
@@ -47,16 +51,11 @@ def secret_key():
         return k
 
 
-app.secret_key = secret_key()
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_NAME="ninjarr_report",
-                  PERMANENT_SESSION_LIFETIME=30 * 86400)
 _failures = {}
 _caddy = {}
 
 
-def client_ip():
-    """The device's own address: Caddy's X-Forwarded-For is believed only from Caddy."""
-    ip = request.remote_addr or "?"
+def from_caddy():
     hit = _caddy.get("v")
     if not hit or time.time() - hit[0] > 300:
         try:
@@ -64,9 +63,93 @@ def client_ip():
         except OSError:
             hit = (time.time(), None)
         _caddy["v"] = hit
-    if request.headers.get("X-Forwarded-For") and ip == hit[1]:
+    return bool(hit[1]) and request.remote_addr == hit[1]
+
+
+def client_ip():
+    """The device's own address: Caddy's X-Forwarded-For is believed only from Caddy."""
+    ip = request.remote_addr or "?"
+    if request.headers.get("X-Forwarded-For") and from_caddy():
         ip = request.headers["X-Forwarded-For"].split(",")[0].strip()
     return ip
+
+
+class Sessions(SecureCookieSessionInterface):
+    """Over HTTPS (through Caddy) the cookie is marked Secure, so a browser never sends it unencrypted."""
+    def get_cookie_secure(self, app):
+        return request.headers.get("X-Forwarded-Proto") == "https" and from_caddy()
+
+
+app.secret_key = secret_key()
+app.session_interface = Sessions()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_NAME="ninjarr_report",
+                  PERMANENT_SESSION_LIFETIME=SIGNED_IN_DAYS * 86400)
+
+
+# Who is signed in stays here, not in the cookie: the cookie only carries a random id. The person's
+# Emby key never leaves this container, and signing out (or Emby turning the key down) ends it at once.
+SIGN_INS = OWN / "sign-ins.json"
+_lock = threading.Lock()
+
+
+def _load():
+    try:
+        d = json.loads(SIGN_INS.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_sign_ins = _load()
+
+
+def _save():
+    now = time.time()
+    for k in [k for k, v in _sign_ins.items() if now - v.get("at", 0) > SIGNED_IN_DAYS * 86400]:
+        del _sign_ins[k]
+    tmp = SIGN_INS.with_name(".sign-ins.json")
+    tmp.write_text(json.dumps(_sign_ins))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SIGN_INS)
+
+
+def sign_in_as(uid, name, token):
+    sid = secrets.token_urlsafe(32)
+    with _lock:
+        _sign_ins[sid] = {"uid": uid, "name": name, "token": token, "at": time.time(), "checked": time.time()}
+        _save()
+    session.permanent = True
+    session["sid"] = sid
+
+
+def sign_out():
+    sid = session.pop("sid", None)
+    with _lock:
+        if sid and _sign_ins.pop(sid, None) is not None:
+            _save()
+
+
+def me():
+    sid = session.get("sid")
+    r = _sign_ins.get(sid) if isinstance(sid, str) else None
+    if r and time.time() - r.get("at", 0) > SIGNED_IN_DAYS * 86400:
+        sign_out()
+        return None
+    return r
+
+
+def still_valid(r):
+    """Emby still takes this person's key (signed out elsewhere, user disabled or deleted: it doesn't)."""
+    if time.time() - r.get("checked", 0) < RECHECK:
+        return True
+    try:
+        x = requests.get(f"{EMBY}/emby/Users/{r['uid']}", headers=emby_auth_header(r["token"]), timeout=T)
+    except requests.RequestException:
+        return True             # Emby down: nothing is decided here, the host asks Emby again itself
+    if x.status_code in (401, 403, 404):
+        return False
+    r["checked"] = time.time()
+    return True
 
 
 def emby_auth_header(token=None):
@@ -80,9 +163,9 @@ def emby_auth_header(token=None):
 
 def emby(path, params=None):
     """GET from Emby as the signed-in person (their own token, so they see only what they may)."""
-    r = requests.get(f"{EMBY}/emby{path}", params=params, headers=emby_auth_header(session.get("token")), timeout=T)
+    r = requests.get(f"{EMBY}/emby{path}", params=params, headers=emby_auth_header(g.me["token"]), timeout=T)
     if r.status_code == 401:
-        session.clear()
+        sign_out()
         raise PermissionError
     r.raise_for_status()
     return r.json()
@@ -90,10 +173,14 @@ def emby(path, params=None):
 
 @app.before_request
 def guard():
-    if request.path in ("/", "/api/login", "/api/me") or request.path.startswith("/static/"):
+    g.me = me()
+    if request.path in ("/", "/api/login", "/api/me", "/api/logout") or request.path.startswith("/static/"):
         pass
-    elif not session.get("uid"):
+    elif not g.me:
         return jsonify(ok=False, message="Please sign in."), 401
+    elif not still_valid(g.me):
+        sign_out()
+        return jsonify(ok=False, message="Please sign in again."), 401
     # state-changing calls must come from this page
     if request.method != "GET" and request.headers.get("X-Report") != "1":
         return jsonify(ok=False, message="Refused."), 403
@@ -112,7 +199,7 @@ def emby_down(_):
 
 @app.get("/api/me")
 def api_me():
-    return jsonify(ok=True, name=session.get("name"), signed_in=bool(session.get("uid")),
+    return jsonify(ok=True, name=g.me["name"] if g.me else None, signed_in=bool(g.me),
                    language="" if LANGUAGE.lower() == "none" else LANGUAGE)
 
 
@@ -121,10 +208,16 @@ def api_login():
     ip, now = client_ip(), time.time()
     for k in [k for k, f in _failures.items() if now - f["last"] > 86400]:
         del _failures[k]
+    if len(_failures) > 10000:          # a flood from many addresses: keep the newest
+        for k in sorted(_failures, key=lambda k: _failures[k]["last"])[:len(_failures) - 10000]:
+            del _failures[k]
     f = _failures.get(ip)
     if f and f["until"] > now:
         left = max(1, round((f["until"] - now) / 60))
         return jsonify(ok=False, message=f"Too many wrong tries from this device. Try again in {left} minute{'s' if left != 1 else ''}."), 429
+    # many devices guessing at once: every try waits a little, but nobody is locked out
+    if sum(x["n"] for x in _failures.values() if now - x["last"] < 3600) >= 50:
+        time.sleep(3)
     b = request.get_json(silent=True) or {}
     user, pw = str(b.get("user", ""))[:128].strip(), str(b.get("password", ""))[:256]
     try:
@@ -146,18 +239,18 @@ def api_login():
     u = js.get("User") or {}
     if not ID.fullmatch(str(u.get("Id", ""))) or not js.get("AccessToken"):
         return jsonify(ok=False, message="The media server gave an answer this page doesn't understand."), 502
-    session.permanent = True
-    session.update(uid=u["Id"], name=u.get("Name") or user, token=js["AccessToken"])
-    return jsonify(ok=True, name=session["name"])
+    sign_in_as(u["Id"], u.get("Name") or user, js["AccessToken"])
+    return jsonify(ok=True, name=u.get("Name") or user)
 
 
 @app.post("/api/logout")
 def api_logout():
-    try:
-        requests.post(f"{EMBY}/emby/Sessions/Logout", headers=emby_auth_header(session.get("token")), timeout=T)
-    except requests.RequestException:
-        pass
-    session.clear()
+    if g.me:
+        try:
+            requests.post(f"{EMBY}/emby/Sessions/Logout", headers=emby_auth_header(g.me["token"]), timeout=T)
+        except requests.RequestException:
+            pass
+    sign_out()
     return jsonify(ok=True)
 
 
@@ -185,7 +278,7 @@ FIELDS = "ProductionYear,RunTimeTicks,UserData"
 def api_recent():
     """What this person played last: things they stopped partway first in line with finished ones,
     newest first."""
-    uid = session["uid"]
+    uid = g.me["uid"]
     common = {"Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": FIELDS, "Limit": 30,
               "SortBy": "DatePlayed", "SortOrder": "Descending"}
     played = emby(f"/Users/{uid}/Items", {**common, "Filters": "IsPlayed"}).get("Items") or []
@@ -204,7 +297,7 @@ def api_search():
     q = request.args.get("q", "").strip()[:80]
     if len(q) < 2:
         return jsonify(ok=True, items=[])
-    js = emby(f"/Users/{session['uid']}/Items", {"Recursive": "true", "IncludeItemTypes": "Movie,Series", "SearchTerm": q,
+    js = emby(f"/Users/{g.me['uid']}/Items", {"Recursive": "true", "IncludeItemTypes": "Movie,Series", "SearchTerm": q,
                                                  "Fields": FIELDS, "Limit": 20})
     return jsonify(ok=True, items=[item_view(x) for x in js.get("Items") or []])
 
@@ -213,7 +306,7 @@ def api_search():
 def api_series(sid):
     if not ID.fullmatch(sid):
         return jsonify(ok=False), 404
-    js = emby(f"/Shows/{sid}/Episodes", {"UserId": session["uid"], "Fields": FIELDS + ",SeriesPrimaryImageTag"})
+    js = emby(f"/Shows/{sid}/Episodes", {"UserId": g.me["uid"], "Fields": FIELDS + ",SeriesPrimaryImageTag"})
     return jsonify(ok=True, items=[item_view(x) for x in js.get("Items") or []])
 
 
@@ -223,7 +316,7 @@ def api_art(item_id):
         return Response(status=404)
     try:
         r = requests.get(f"{EMBY}/emby/Items/{item_id}/Images/Primary", params={"maxHeight": 300, "quality": 80},
-                         headers=emby_auth_header(session.get("token")), timeout=T)
+                         headers=emby_auth_header(g.me["token"]), timeout=T)
     except requests.RequestException:
         return Response(status=404)
     if r.status_code != 200 or not r.headers.get("Content-Type", "").startswith("image/"):
@@ -238,7 +331,7 @@ def own_reports():
             r = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(r, dict) and r.get("user") == session.get("uid"):
+        if isinstance(r, dict) and r.get("user") == g.me["uid"]:
             out.append(r)
     return sorted(out, key=lambda r: -(r.get("at") or 0))
 
@@ -293,7 +386,7 @@ def api_report():
         return jsonify(ok=False, message="Pick a title and what went wrong."), 400
     if kind == "language" and LANGUAGE.lower() == "none":
         return jsonify(ok=False, message="This server has no preferred language, so that can't be checked."), 400
-    uid, day = session["uid"], time.time() - 86400
+    uid, day = g.me["uid"], time.time() - 86400
     mine = own_reports()
     open_one = next((r for r in mine if r.get("item") == item and r.get("kind") == kind
                      and r.get("status") in ("checking", "waiting") and (r.get("at") or 0) >= day), None)
@@ -318,7 +411,7 @@ def api_report_get(rid):
         # handed in, the host hasn't written anything yet
         pending = any(QUEUE.glob(f"{rid}-*")) if QUEUE.exists() else False
         return jsonify(ok=True, report={"id": rid, "status": "queued" if pending else "checking"})
-    if r.get("user") != session["uid"]:
+    if r.get("user") != g.me["uid"]:
         return jsonify(ok=False), 404
     r = settled(r)
     if r.get("status") in ("done", "waiting", "failed", "no_language") and any(QUEUE.glob(f"{rid}-replace")):
@@ -334,7 +427,7 @@ def api_report_replace(rid):
         r = json.loads((OUT / f"{rid}.json").read_text())
     except (OSError, ValueError):
         return jsonify(ok=False, message="That report isn't checked yet."), 409
-    if r.get("user") != session["uid"]:
+    if r.get("user") != g.me["uid"]:
         return jsonify(ok=False), 404
     r = settled(r)
     # whatever the check found: the person who watched it may want another copy anyway
@@ -344,7 +437,7 @@ def api_report_replace(rid):
     scope = str(b.get("scope") or "episode")
     if scope not in SCOPES or (scope != "episode" and r.get("type") != "Episode"):
         return jsonify(ok=False, message="Pick what to replace."), 400
-    hand_in({"action": "replace", "id": rid, "user": session["uid"], "scope": scope})
+    hand_in({"action": "replace", "id": rid, "user": g.me["uid"], "scope": scope})
     return jsonify(ok=True)
 
 

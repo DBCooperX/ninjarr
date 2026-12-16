@@ -1451,7 +1451,7 @@ function settingsForm(s) {
   return {
     login: { title: "Your login", lead: "One login for every app and for Dojo.",
       body: `<div class="row"><label class="field"><span>Username</span><input type="text" name="admin_user" value="${esc(s.admin_user || "admin")}" autocomplete="username"></label>
-      <label class="field"><span>Password</span><input type="password" name="admin_password" autocomplete="new-password" minlength="8" placeholder="8+ characters, no comma"></label></div>
+      <label class="field"><span>Password</span><input type="password" name="admin_password" autocomplete="new-password" minlength="12" placeholder="12+ characters, no comma"></label></div>
       ${tzField(s.tz)}` },
     tz: { title: "Time zone", lead: "For schedules, logs and the nightly backup.", body: tzField(s.tz) },
     usenet: { title: "Usenet providers", lead: "The paid services your movies and shows are streamed from.",
@@ -1501,8 +1501,8 @@ function settingsForm(s) {
       body: `${s.setup ? "" : `<div class="entry" id="pushbox"><div class="entry-head"><h3>On this device</h3><span class="small" data-pstate></span></div>
         <div data-pbody><p class="lead-s muted">Looking…</p></div></div>`}
       <label class="field"><span>Discord webhook</span><input type="url" name="discord_webhook" value="${esc(s.discord_webhook)}" placeholder="https://discord.com/api/webhooks/…"></label>` },
-    remote: { title: "Away from home", lead: "Use Emby, Seerr and AIOStreams outside your home, over secure (HTTPS) addresses on your own domain.",
-      more: "They become emby., request. and stream. under your domain. Point those names at your home and forward ports 80 and 443 to this machine. Dojo stays home-only.",
+    remote: { title: "Away from home", lead: "Use Emby and Seerr outside your home, over secure (HTTPS) addresses on your own domain.",
+      more: "They become emby. and request. under your domain. Point those names at your home and forward ports 80 and 443 to this machine. AIOStreams also gets stream. and Dojo dojo., but both only answer on your home network.",
       body: `<div class="row"><label class="field"><span>Domain</span><input type="text" name="domain" value="${esc(s.domain)}" placeholder="example.com"></label>
       <label class="field"><span>E-mail for certificate notices</span><input type="email" name="acme_email" value="${esc(s.acme_email)}"></label></div>
       <label class="check"><input type="checkbox" name="dojo_https" ${s.dojo_https ? "checked" : ""}><span>Dojo too, at dojo.<i>domain</i> — home network only</span></label>
@@ -1883,7 +1883,7 @@ async function pageServer() {
   const mine = T.list.filter(x => x.page === "server" && !/^ninjarr .* is ready$/.test(x.title));
   const last = list[0];
   const addr = name => { const x = apps && apps.apps && apps.apps.find(a => a.name.toLowerCase() === name.toLowerCase()); return x ? `<a class="lk" href="${esc(lanUrl(x.port))}" target="_blank" rel="noopener">${esc(location.hostname)}:${x.port}</a>${x.remote ? `<div><a class="lk small" href="${esc(x.remote)}" target="_blank" rel="noopener">${esc(x.remote.replace(/^https:\/\//, ""))}</a></div>` : ""}` : `<span class="muted">–</span>`; };
-  const X = serverParts(sys, addr), appsTable = X ? X.apps + (apps && apps.user ? `<p class="note">Sign in to each app as <b>${esc(apps.user)}</b> with your ninjarr password.${apps.domain ? "" : " These addresses work at home; add a domain in Settings → Away from home to reach Emby, Seerr and AIOStreams from outside."}</p>` : "") : "";
+  const X = serverParts(sys, addr), appsTable = X ? X.apps + (apps && apps.user ? `<p class="note">Sign in to each app as <b>${esc(apps.user)}</b> with your ninjarr password.${apps.domain ? "" : " These addresses work at home; add a domain in Settings → Away from home to reach Emby and Seerr from outside."}</p>` : "") : "";
   const serverChecks = T.h && T.h.checks ? T.h.checks.filter(c => c.group === "Server") : [];
   const checkRow = c => `<div class="item ${c.status}"><span class="mark" aria-label="${c.status}"></span><div><h3>${esc(c.label)}</h3>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>${fixButton(c.fix)}</div>`;
   el.innerHTML = `
@@ -2025,7 +2025,7 @@ async function setupWizard() {
     const v = n => ($(`[name=${n}]`, root) || {}).value || "";
     if (id === "login") {
       if (!/^[A-Za-z0-9._-]+$/.test(v("admin_user"))) return "The username can have letters, digits, dot, dash and underscore.";
-      const p = v("admin_password"); if (p.length < 8 || p.includes(",") || p.includes("'") || p.trim() !== p) return "The password needs 8+ characters, no comma or apostrophe, and no space at either end.";
+      const p = v("admin_password"); if (p.length < 12 || p.includes(",") || p.includes("'") || p.trim() !== p) return "The password needs 12+ characters, no comma or apostrophe, and no space at either end.";
     }
     if (id === "usenet" && !root.querySelector("[data-provider] [name=host]").value.trim()) return "Add your usenet provider's server.";
     return "";

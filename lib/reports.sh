@@ -396,6 +396,10 @@ run_reports() {
       replace)
         # only the person who reported it
         [[ "$(jq -r .user "$REPORTS_DIR/out/$id.json" 2>/dev/null)" == "$(jq -r .user <<<"$raw")" ]] || continue
+        # … while Emby still knows them and they aren't disabled there
+        if ! report_emby "/Users/$(jq -r .user <<<"$raw")" | jq -e '.Policy.IsDisabled != true' >/dev/null 2>&1; then
+          echo "report $id: replace refused (the Emby user is gone or disabled)"; continue
+        fi
         report_replace "$id" 0 "$(jq -r '.scope // "episode"' <<<"$raw")" || true ;;
     esac
   done

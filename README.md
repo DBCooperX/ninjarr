@@ -129,13 +129,15 @@ The host checks the file the same way as above. A damaged copy or a missing lang
 
 ## Access from outside
 
-Give ninjarr a domain in Dojo → Settings → Away from home. Emby, Seerr and AIOStreams then get HTTPS addresses with free certificates: `emby.`, `request.` and `stream.<domain>`.
+Give ninjarr a domain in Dojo → Settings → Away from home. Emby and Seerr then get HTTPS addresses with free certificates: `emby.` and `request.<domain>`. AIOStreams gets `stream.<domain>` too, but like Dojo it only answers devices on your home network: its dashboard takes your admin login, and nothing outside needs it.
 
 1. Add **DNS records** for those names, pointing at your home's public IP.
 2. **Forward TCP 80 and 443** on your router to the VM.
 3. Optionally, at home, point the same names at the VM in AdGuard, Pi-hole or your router.
 
 *Check DNS* in Settings tests it. Switch on *Dojo too* for `https://dojo.<domain>`; it still only answers devices on your home network, which is all a phone needs to install it and get notifications.
+
+Every port is published on IPv4 only, so "home network only" can't be slipped past over IPv6. Browsers are told to stay on HTTPS, and Caddy logs each visit to `appdata/caddy/data/logs/access.log` (the last 50 MB, players' keys blanked), so you can see if someone guesses at a login. Your admin password is the login for Emby and Seerr from anywhere: make it long (12+ characters) and use it nowhere else.
 
 **Other web apps** in your home can use the same Caddy: in Settings → Other web apps, enter the address (`wiki.example.org`) and where the app runs (`10.0.0.50:8080`, or `https://…` for an app that only speaks HTTPS). *Home network only* turns away visits from the internet.
 

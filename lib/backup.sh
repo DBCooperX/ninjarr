@@ -8,7 +8,7 @@
 BACKUP_EXCLUDES=(
   './*/logs' './*/log' './*/cache' './*/Backups' './*/logs.db*' './*/MediaCover'
   './emby/transcoding-temp' './emby/metadata' './emby/sync' './dispatcharr/backups' './dispatcharr/recordings'
-  './dojo/art' '*.pid'
+  './dojo/art' './caddy/data/logs' '*.pid'
 )
 
 backup_dir() { printf '%s' "${BACKUP_DIR:-$NINJARR_DATA/backups}"; }

@@ -175,3 +175,56 @@ def test_a_replace_that_never_finished_may_be_pressed_again(page):
     assert c.get(f"/api/report/{r['id']}").json["report"]["status"] == "failed"
     assert c.post(f"/api/report/{r['id']}/replace", json={"scope": "series"}, headers=H).status_code == 200
     assert json.loads((tmp / "queue" / f"{r['id']}-replace").read_text())["scope"] == "series"
+
+
+def cookie(c, report):
+    raw = c.get_cookie("ninjarr_report").value
+    return report.app.session_interface.get_signing_serializer(report.app).loads(raw)
+
+
+def test_the_cookie_holds_no_emby_key_and_signing_out_ends_it(page):
+    report, c, tmp = page
+    sign_in(c)
+    got = cookie(c, report)
+    assert "tok" not in str(got) and "token" not in got and set(got) <= {"sid", "device", "_permanent"}
+    assert "tok" in (tmp / "page" / "sign-ins.json").read_text()
+    old = c.get_cookie("ninjarr_report").value
+    assert c.post("/api/logout", headers=H).status_code == 200
+    c.set_cookie("ninjarr_report", old)          # a copy of the cookie from before
+    assert c.get("/api/reports").status_code == 401
+
+
+def test_a_sign_in_emby_no_longer_takes_is_turned_away(page, monkeypatch):
+    report, c, tmp = page
+    sign_in(c)
+    r = {"id": "7" * 16, "user": USER, "item": "123", "kind": "stops", "at": int(time.time()), "status": "done", "type": "Movie"}
+    (tmp / "out" / f"{r['id']}.json").write_text(json.dumps(r))
+    # Emby turns the key down (user disabled, deleted or signed out elsewhere)
+    get = report.requests.get
+    monkeypatch.setattr(report.requests, "get", lambda url, **kw: FakeResponse(401) if url.endswith(f"/Users/{USER}") else get(url, **kw))
+    for rec in report._sign_ins.values():
+        rec["checked"] = 0
+    assert c.post(f"/api/report/{r['id']}/replace", json={}, headers=H).status_code == 401
+    assert not (tmp / "queue" / f"{r['id']}-replace").exists()
+    assert c.get("/api/reports").status_code == 401        # and it stays signed out
+
+
+def test_the_cookie_is_secure_only_over_https_through_caddy(page, monkeypatch):
+    report, c, _ = page
+    monkeypatch.setattr(report, "from_caddy", lambda: True)
+    c.post("/api/login", json={"user": "anna", "password": "right"}, headers={**H, "X-Forwarded-Proto": "https"})
+    assert c.get_cookie("ninjarr_report").secure
+    c2 = report.app.test_client()
+    monkeypatch.setattr(report, "from_caddy", lambda: False)
+    c2.post("/api/login", json={"user": "anna", "password": "right"}, headers={**H, "X-Forwarded-Proto": "https"})
+    assert not c2.get_cookie("ninjarr_report").secure       # someone at home claiming HTTPS on port 1338
+
+
+def test_many_devices_guessing_slows_every_try(page, monkeypatch):
+    report, c, _ = page
+    waits = []
+    monkeypatch.setattr(report.time, "sleep", waits.append)
+    now = time.time()
+    report._failures.update({f"10.1.0.{i}": {"n": 4, "last": now, "until": 0} for i in range(13)})
+    c.post("/api/login", json={"user": "anna", "password": "nope"}, headers=H)
+    assert 3 in waits
