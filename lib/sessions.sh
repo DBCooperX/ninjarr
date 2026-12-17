@@ -15,7 +15,9 @@
 # screen): it keeps telling Emby it plays, so the session never goes quiet, and a "stopped" from
 # anyone else is undone by its next check-in. Such a player is still connected, so it gets Emby's own
 # remote Stop (what Stop on Emby's dashboard sends), once it has stood within SESSIONS_END_SEC of the
-# end, not moving, for SESSIONS_QUIET_MIN minutes. A paused player is never touched, wherever it is.
+# end, not moving, for SESSIONS_QUIET_MIN minutes. A paused player that still checks in is never
+# touched, wherever it is; one that has been silent for SESSIONS_PAUSED_MIN minutes (a TV switched off
+# while paused) is reported stopped like any other quiet player.
 #
 # .state/sessions.tsv   at<TAB>user<TAB>device<TAB>title<TAB>ended|kept|not-in-log|stopped-at-end
 #                       (30 days; kept = Emby answered but still shows it playing; kept and
@@ -23,15 +25,18 @@
 # .state/sessions.atend device<TAB>item<TAB>position<TAB>since   (players standing at the end now)
 
 SESSIONS_QUIET_MIN=30
+SESSIONS_PAUSED_MIN=120
 SESSIONS_END_SEC=30
 
-# sessions_quiet [NOW] — Emby's sessions (JSON on stdin) that show something playing (not paused) and haven't been
-# heard from for SESSIONS_QUIET_MIN minutes: user id, user, device id, device, client, client version,
-# item id, title, media source id (tab separated)
+# sessions_quiet [NOW] — Emby's sessions (JSON on stdin) that show something playing and haven't been
+# heard from for SESSIONS_QUIET_MIN minutes (SESSIONS_PAUSED_MIN when paused): user id, user,
+# device id, device, client, client version, item id, title, media source id (tab separated)
 sessions_quiet() {
-  jq -r --argjson now "${1:-$(date +%s)}" --argjson quiet "$(( SESSIONS_QUIET_MIN * 60 ))" '
-    .[]? | select(.NowPlayingItem != null and (.LastActivityDate // "") != "" and (.PlayState.IsPaused // false | not))
-    | select(($now - (.LastActivityDate | sub("\\.[0-9]+"; "") | sub("Z$"; "") + "Z" | fromdateiso8601)) >= $quiet)
+  jq -r --argjson now "${1:-$(date +%s)}" --argjson quiet "$(( SESSIONS_QUIET_MIN * 60 ))" \
+        --argjson pquiet "$(( SESSIONS_PAUSED_MIN * 60 ))" '
+    .[]? | select(.NowPlayingItem != null and (.LastActivityDate // "") != "")
+    | (if (.PlayState.IsPaused // false) then $pquiet else $quiet end) as $q
+    | select(($now - (.LastActivityDate | sub("\\.[0-9]+"; "") | sub("Z$"; "") + "Z" | fromdateiso8601)) >= $q)
     | (.NowPlayingItem) as $i
     | [.UserId, (.UserName // "?"), .DeviceId, (.DeviceName // ""), (.Client // ""), (.ApplicationVersion // ""), $i.Id,
        ([$i.SeriesName, $i.Name] | map(select(. != null and . != "")) | join(" – ")),

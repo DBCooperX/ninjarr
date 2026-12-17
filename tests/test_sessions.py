@@ -155,11 +155,13 @@ def test_a_player_that_moves_starts_the_clock_again():
     assert bash(f"sessions_at_end {NOW}", json.dumps([credits])) == ""
 
 
-def test_a_paused_player_is_never_touched():
-    paused = session("2025-12-13T20:00:00Z")                     # quiet for hours, but paused
+def test_a_paused_player_is_left_alone_until_it_has_been_silent_for_two_hours():
+    paused = session("2025-12-13T23:10:00Z")                     # paused, silent for 1 h 50 min
     paused["PlayState"]["IsPaused"] = True
     paused["NowPlayingItem"]["RunTimeTicks"] = 12975680000
     assert bash(f"sessions_quiet {NOW}", json.dumps([paused])) == ""
+    paused["LastActivityDate"] = "2025-12-13T22:50:00Z"          # 2 h 10 min: a TV switched off while paused
+    assert bash(f"sessions_quiet {NOW}", json.dumps([paused])).split("\t")[1] == "guest"
     paused["LastActivityDate"] = "2025-12-14T00:59:50Z"
     paused["PlayState"]["PositionTicks"] = 12975680000
     assert bash(f"sessions_at_end {NOW}", json.dumps([paused])) == ""
