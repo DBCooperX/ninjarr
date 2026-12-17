@@ -331,7 +331,10 @@ function fixButton(f) {
   return "<span></span>";
 }
 // apps by port on the address this page was opened with; the public name when Caddy serves it
-const lanUrl = port => `http://${location.hostname}:${port}`;
+// Opened by its web address (dojo.<domain>), Dojo links to the apps by the VM's home address: the
+// browser keeps that name on HTTPS only (HSTS), also at the apps' plain-HTTP ports.
+const lanHost = () => location.protocol === "https:" && S.session && S.session.lan_ip ? S.session.lan_ip : location.hostname;
+const lanUrl = port => `http://${lanHost()}:${port}`;
 
 // Drill-down: an item opens the page in the app it comes from (a series in Sonarr, a request in
 // Seerr…). src(link, html) takes a link from the server; at(app, path, html) builds one here.
@@ -1882,7 +1885,7 @@ async function pageServer() {
   const dr = b.drive;
   const mine = T.list.filter(x => x.page === "server" && !/^ninjarr .* is ready$/.test(x.title));
   const last = list[0];
-  const addr = name => { const x = apps && apps.apps && apps.apps.find(a => a.name.toLowerCase() === name.toLowerCase()); return x ? `<a class="lk" href="${esc(lanUrl(x.port))}" target="_blank" rel="noopener">${esc(location.hostname)}:${x.port}</a>${x.remote ? `<div><a class="lk small" href="${esc(x.remote)}" target="_blank" rel="noopener">${esc(x.remote.replace(/^https:\/\//, ""))}</a></div>` : ""}` : `<span class="muted">–</span>`; };
+  const addr = name => { const x = apps && apps.apps && apps.apps.find(a => a.name.toLowerCase() === name.toLowerCase()); return x ? `<a class="lk" href="${esc(lanUrl(x.port))}" target="_blank" rel="noopener">${esc(lanHost())}:${x.port}</a>${x.remote ? `<div><a class="lk small" href="${esc(x.remote)}" target="_blank" rel="noopener">${esc(x.remote.replace(/^https:\/\//, ""))}</a></div>` : ""}` : `<span class="muted">–</span>`; };
   const X = serverParts(sys, addr), appsTable = X ? X.apps + (apps && apps.user ? `<p class="note">Sign in to each app as <b>${esc(apps.user)}</b> with your ninjarr password.${apps.domain ? "" : " These addresses work at home; add a domain in Settings → Away from home to reach Emby and Seerr from outside."}</p>` : "") : "";
   const serverChecks = T.h && T.h.checks ? T.h.checks.filter(c => c.group === "Server") : [];
   const checkRow = c => `<div class="item ${c.status}"><span class="mark" aria-label="${c.status}"></span><div><h3>${esc(c.label)}</h3>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>${fixButton(c.fix)}</div>`;

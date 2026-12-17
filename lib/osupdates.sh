@@ -57,14 +57,14 @@ host_status() {
   jq -n --arg os "$os" --arg kernel "$kernel" --argjson reboot "$reboot" --argjson pkgs "$pkgs" \
         --arg stamp "$stamp" --arg lu "$last_upd" --arg lp "$last_pkgs" --argjson auto "$auto" \
         --arg gpu "$gpu" --argjson gready "$gready" --argjson gemby "$gemby" --argjson mem "${mem:-null}" --argjson sys "${sys:-null}" \
-        --arg ar "${AUTO_REBOOT:-no}" --arg up "$(cut -d. -f1 /proc/uptime)" '{
+        --arg ar "${AUTO_REBOOT:-no}" --arg up "$(cut -d. -f1 /proc/uptime)" --arg ip "$(host_ip)" '{
       os: $os, kernel: $kernel, auto: $auto, auto_reboot: ($ar == "yes"),
       gpu: (if $gpu == "" then null else $gpu end), gpu_ready: $gready, emby_gpu: $gemby,
       reboot_required: $reboot, reboot_packages: $pkgs,
       last_check: (if $stamp == "" then null else ($stamp | tonumber) end),
       last_update: (if $lu == "" then null else ($lu | tonumber) end),
       last_update_packages: ($lp | split(" ") | map(select(. != ""))),
-      memory: $mem, system: $sys, uptime_s: ($up | tonumber), written: now | floor }' >"$HOST_STATUS.new" 2>>"$LOG" && mv "$HOST_STATUS.new" "$HOST_STATUS"
+      memory: $mem, system: $sys, uptime_s: ($up | tonumber), lan_ip: $ip, written: now | floor }' >"$HOST_STATUS.new" 2>>"$LOG" && mv "$HOST_STATUS.new" "$HOST_STATUS"
   return 0
 }
 

@@ -127,8 +127,11 @@ def guard():
 @app.get("/api/session")
 def api_session():
     env = env_read()
+    hs = host_status() or {}
+    ip = str(hs.get("lan_ip") or "")
     return jsonify(setup=setup_mode(env), authed=authed(), user=session.get("user"),
-                   version=ninjarr_version(), build=BUILD)
+                   version=ninjarr_version(), build=BUILD,
+                   lan_ip=ip if re.fullmatch(r"^[0-9]{1,3}(\.[0-9]{1,3}){3}", ip) else None)
 
 
 @app.get("/api/host")
