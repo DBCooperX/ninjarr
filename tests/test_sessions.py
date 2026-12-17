@@ -64,8 +64,10 @@ def test_sign_in_and_play_session_are_the_newest_ones_emby_logged_for_that_devic
 def test_tidy_reports_stopped_as_that_player_at_the_saved_position(tmp_path):
     logs = tmp_path / "appdata" / "emby" / "logs"
     logs.mkdir(parents=True)
-    (logs / "embyserver.txt").write_text(f"GET x?X-Emby-Device-Id={DEV}&X-Emby-Token={'d' * 32}&reqformat=json.\n"
-                                         f"GET y/master.m3u8?DeviceId={DEV}&PlaySessionId={'e' * 32}&api_key=z\n")
+    (logs / "embyserver-1.txt").write_text(f"GET x?X-Emby-Device-Id={DEV}&X-Emby-Token={'d' * 32}&reqformat=json.\n"
+                                           f"GET y/master.m3u8?DeviceId={DEV}&PlaySessionId={'e' * 32}&api_key=z\n")
+    subprocess.run(["touch", "-d", "1 hour ago", str(logs / "embyserver-1.txt")], check=True)
+    (logs / "embyserver.txt").write_text("GET other devices only, since the player went quiet\n")
     (tmp_path / ".state").mkdir()
     (tmp_path / "sessions.json").write_text(json.dumps([session("2020-01-01T00:00:00Z")]))
     (tmp_path / "item.json").write_text(json.dumps({"UserData": {"PlaybackPositionTicks": 10688240000}}))
@@ -82,8 +84,9 @@ esac
 ''')
     (tmp_path / "curl").chmod(0o755)
     core = LIB.parent / "core.sh"
-    script = (f'PATH="{tmp_path}:$PATH"; . "{core}"; . "{LIB}"; LOG=/dev/null; ROOT="{tmp_path}"; '
-              f'NINJARR_DATA="{tmp_path}"; EMBY=http://emby/emby; EMBY_API_KEY=k; sessions_tidy')
+    # the way host-status runs it: bootstrap's set -Eeuo pipefail, called with || true
+    script = (f'set -Eeuo pipefail; PATH="{tmp_path}:$PATH"; . "{core}"; . "{LIB}"; LOG=/dev/null; ROOT="{tmp_path}"; '
+              f'NINJARR_DATA="{tmp_path}"; EMBY=http://emby/emby; EMBY_API_KEY=k; sessions_tidy || true')
     subprocess.run(["bash", "-c", script], check=True)
     stop = [c for c in calls.read_text().splitlines() if "Playing/Stopped" in c]
     assert len(stop) == 1
@@ -126,9 +129,9 @@ esac
         for x in (tv, moving):
             x["LastActivityDate"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at - 10))
         (tmp_path / "sessions.json").write_text(json.dumps([tv, moving]))
-        subprocess.run(["bash", "-c", f'PATH="{tmp_path}:$PATH"; date() {{ [ "$1" = +%s ] && echo {at} || command date "$@"; }}; '
+        subprocess.run(["bash", "-c", f'set -Eeuo pipefail; PATH="{tmp_path}:$PATH"; date() {{ [ "$1" = +%s ] && echo {at} || command date "$@"; }}; '
                         f'. "{core}"; . "{LIB}"; LOG=/dev/null; ROOT="{tmp_path}"; NINJARR_DATA="{tmp_path}"; '
-                        f'EMBY=http://emby/emby; EMBY_API_KEY=k; sessions_tidy'], check=True)
+                        f'EMBY=http://emby/emby; EMBY_API_KEY=k; sessions_tidy || true'], check=True)
 
     def stops():
         return [c for c in calls.read_text().splitlines() if "/Playing/Stop" in c]

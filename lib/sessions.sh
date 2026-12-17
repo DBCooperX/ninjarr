@@ -65,9 +65,10 @@ sessions_logged() {
   local dir="$NINJARR_DATA/appdata/emby/logs" dev=$1 lines tok psid
   [[ -d "$dir" && -n "$dev" ]] || return 1
   # shellcheck disable=SC2012  # newest log last; Emby names them embyserver.txt and embyserver-<n>.txt
-  lines=$(ls -tr "$dir"/embyserver*.txt 2>/dev/null | while read -r f; do grep -haF "$dev" "$f"; done)
-  tok=$(grep -oaP "Device-Id=\Q$dev\E[^ ]*?X-Emby-Token=\W*\K[0-9a-f]{32}" <<<"$lines" | tail -n 1)
-  psid=$(grep -oaP "PlaySessionId=\K[0-9a-f]{32}" <<<"$lines" | tail -n 1)
+  # (|| true: under bootstrap's pipefail a log file without the device would end this subshell)
+  lines=$(ls -tr "$dir"/embyserver*.txt 2>/dev/null | while read -r f; do grep -haF "$dev" "$f" || true; done)
+  tok=$(grep -oaP "Device-Id=\Q$dev\E[^ ]*?X-Emby-Token=\W*\K[0-9a-f]{32}" <<<"$lines" | tail -n 1 || true)
+  psid=$(grep -oaP "PlaySessionId=\K[0-9a-f]{32}" <<<"$lines" | tail -n 1 || true)
   [[ -n "$tok" && -n "$psid" ]] || return 1
   printf '%s\t%s\n' "$tok" "$psid"
 }
