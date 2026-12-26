@@ -75,7 +75,7 @@ slow_ok "mount propagation shared at /opt/ninjarr/stream"
 slow_ok "sonarr: API key pre-set"
 slow_ok "radarr: API key pre-set"
 slow_ok "prowlarr: API key pre-set"
-slow_ok "nightly backup at ~04:30 into /opt/ninjarr/backups, keeping 7"
+slow_ok "nightly backup at ~03:30 into /opt/ninjarr/backups, keeping 7"
 slow_ok "AIOStreams configured (1 usenet provider(s), library mount, Sonarr/Radarr links)"
 pause 0.4
 

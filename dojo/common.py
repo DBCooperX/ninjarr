@@ -14,7 +14,8 @@ import requests
 from flask import g, has_request_context
 
 
-ROOT = Path("/ninjarr")
+# where compose/stack.yml mounts them; the tests point them at a made-up server
+ROOT = Path(os.environ.get("NINJARR_DIR", "/ninjarr"))
 
 
 ENV_FILE = ROOT / "ninjarr.env"
@@ -26,7 +27,10 @@ STATE = ROOT / ".state"
 JOBS = STATE / "jobs"
 
 
-DATA = Path("/data")
+DATA = Path(os.environ.get("DATA_DIR", "/data"))
+
+
+OWN = Path(os.environ.get("DOJO_DIR", "/dojo-data"))      # what Dojo keeps itself: the watch history, posters, who gets push messages
 
 
 T = 6  # seconds, for calls to the apps
@@ -188,6 +192,10 @@ def get_json(name, path, env, default=None):
 
 # Independent calls to the apps run side by side, so a page waits for the slowest call, not for all
 # of them in a row. Only ever used one level deep: a task given to the pool never uses the pool itself.
+def plural(n, one):
+    return f"{n} {one}" + ("" if n == 1 else "s")
+
+
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="fetch")
 
 

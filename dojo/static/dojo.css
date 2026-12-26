@@ -1,4 +1,4 @@
-/* Dojo's styles. The page is templates/index.html, the code static/dojo.js. */
+/* Dojo's styles. The page is templates/index.html, the code the .js files next to this one. */
 /* Dojo: warm charcoal (ink on a dark wood floor) with ninjarr's vermilion as the one accent.
    Bricolage Grotesque for headlines, Inter for everything you read and every number. Posters are
    the colour; the chrome stays quiet around them. */
@@ -509,7 +509,8 @@ pre.log { margin: 0; padding: 14px 20px; height: 60vh; overflow: auto; font: 12.
 .todo .t.fail { box-shadow: inset 3px 0 0 var(--fail); }
 .todo h3 { margin: 0; font: 600 1rem/1.35 var(--font); color: var(--text); }
 .todo p { margin: 3px 0 0; font-size: .88rem; color: var(--muted); }
-.todo .where { display: inline-block; margin-left: 8px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--pill); font-size: .8rem; font-weight: 500; color: var(--faint); vertical-align: 2px; }
+.todo h3 > span:first-child { margin-right: 8px; }
+.todo .where { display: inline-block; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--pill); font-size: .8rem; font-weight: 500; color: var(--faint); vertical-align: 2px; }
 .todo .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .sec { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 34px 0 12px; }
 .sec.first { margin-top: 0; }

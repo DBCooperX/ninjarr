@@ -7,9 +7,13 @@
 # Dojo's Home shows — so the terminal and Dojo can never disagree.
 
 D_FAIL=0; D_WARN=0
+D_FAILED=()     # what failed in the last run, each by a name that stays the same from run to run
 d_ok()   { ok "$1"; }
 d_warn() { printf '   %s!%s %s\n' "$Y" "$X" "$1"; D_WARN=$((D_WARN+1)); }
-d_fail() { printf '   %s%s%s %s\n' "$R" "$CROSS" "$X" "$1"; D_FAIL=$((D_FAIL+1)); }
+d_fail() { # d_fail LINE [NAME] — the name is LINE without its details unless given
+  local name=${2:-${1%% — *}}
+  printf '   %s%s%s %s\n' "$R" "$CROSS" "$X" "$1"; D_FAIL=$((D_FAIL+1)); D_FAILED+=("${name%% (*}")
+}
 
 # Dojo's checks, one line each: status <TAB> group <TAB> label <TAB> detail <TAB> what to do
 dojo_checks() {
@@ -24,7 +28,7 @@ dojo_checks() {
 }
 
 doctor() {
-  D_FAIL=0; D_WARN=0
+  D_FAIL=0; D_WARN=0; D_FAILED=()
   local c out
   local -A down=()
   step "Doctor"
@@ -91,7 +95,7 @@ doctor() {
       case "$st" in
         ok)   d_ok "$line" ;;
         warn) d_warn "$line${fix:+ — $fix}" ;;
-        *)    d_fail "$line${fix:+ — $fix}" ;;
+        *)    d_fail "$line${fix:+ — $fix}" "$group: $label" ;;
       esac
     done <<<"$out"
   fi

@@ -17,7 +17,7 @@ ninjarr turns a fresh Debian or Ubuntu VM into a complete home media server. You
 
 Films and series come from **usenet** and are **streamed as you watch** instead of downloaded, so a library of thousands of episodes fits on a 40 GB disk.
 
-<p align="center"><img src="docs/dojo.png" alt="Dojo's Home page: two things that need you, each with its buttons, what's playing now, the week in three numbers and the streaming chain" width="860"></p>
+<p align="center"><img src="docs/dojo.png" alt="Dojo's Home page: four things that need you, each with its buttons, one click to every app, and what's playing now" width="860"></p>
 
 ## What you get
 
@@ -233,6 +233,8 @@ To restore a copy by hand, download it from the `ninjarr-backups` folder and run
 | Dolby Vision without HDR, upscales, bad dubs, disc images, 3D | **never** |
 
 So *German 4K* beats *German 1080p*, which beats *English 4K*. An English file is replaced as soon as one in your language appears. With a wait time set, other languages are only taken after the wait.
+
+These rules are a quality profile called *ninjarr* in Sonarr and Radarr, which takes the place of the ones they come with. Profiles you make yourself stay, and so do the titles you put on them.
 </details>
 
 <details>
@@ -241,7 +243,7 @@ So *German 4K* beats *German 1080p*, which beats *English 4K*. An English file i
 - **It depends on usenet.** A rare title with no complete copy left can't be replaced.
 - **Settings ninjarr manages are locked** in AIOStreams' dashboard. Change them in Dojo.
 - **Every app has a memory ceiling.** One that runs away is stopped at its ceiling instead of freezing the VM, and Dojo tells you which. Raise one with e.g. `EMBY_MEM='8g'` in `ninjarr.env`.
-- **Old app versions are cleared once a day,** a week after no app uses them (so you can still go back).
+- **Old app versions are cleared once a day.** The one each app ran before stays, so going back needs no download.
 - **Sonarr and Radarr always ask for the login** in the browser, even at home.
 - **Coming from SABnzbd and a NAS?** There's nothing to carry over. Build fresh and re-add series in batches.
 - **Security:** Dojo has no Docker access and can't change ninjarr's files. It asks the host to run a fixed list of jobs, and the host checks every setting it hands over. `ninjarr.env` is read as plain settings, never run.
@@ -258,6 +260,7 @@ versions.env              the app versions this release was tested with
 dojo/                     Dojo (Flask, no build step) and the setup's provider and indexer lists
 proxmox/                  create-vm.sh and the new VM's first boot
 ci/                       the nightly app-version bot
+tests/                    the tests; tests/browser/serve.py shows Dojo with made-up data
 docs/                     README images and the terminal demo
 ```
 </details>

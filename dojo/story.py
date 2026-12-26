@@ -123,7 +123,7 @@ def build_story(grp, kind, arr_history, requests, cut, reports, plays, ts, limit
         data = h.get("data") or {}
         app = "Radarr" if kind == "movie" else "Sonarr"
         what, sub, tone = {
-            "grab": ("Release picked", f"{app} · {h.get('sourceTitle', '')}" + (f" · from {data['indexer']}" if data.get("indexer") else ""), "info"),
+            "grab": ("Release picked", f"{app} · {h.get('sourceTitle', '')}" + (f" · from {data['indexer'].removesuffix(' (Prowlarr)')}" if data.get("indexer") else ""), "info"),
             "import": ("In the library", h.get("sourceTitle", ""), "good"),
             "failed": ("Download failed", data.get("message") or h.get("sourceTitle", ""), "bad"),
             "deleted": ("File removed", f"{app} · {h.get('sourceTitle', '')}", "info"),

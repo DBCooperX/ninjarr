@@ -32,19 +32,35 @@ REPORT_REPLACING_STALE=1800   # seconds before a replace that never finished cou
 REPORT_KEEP_DAYS=30
 REPORT_FULL_READ_SECONDS=1800
 
-# report_full_read EMBYPATH — the whole file once through Emby's own ffmpeg (copying, not converting:
-# as fast as AIOStreams serves it), which complains where the video's structure breaks. Prints
-# "ok", "broken N" (error lines; "File ended prematurely" counts as many) or nothing when there's no
-# telling: it couldn't start (Emby or AIOStreams away), was cut off, or took longer than
-# REPORT_FULL_READ_SECONDS. Only a read that got to the end makes a file "ok".
+# report_full_read EMBYPATH [STOP] — the whole file once through Emby's own ffmpeg (copying, not
+# converting: as fast as AIOStreams serves it), which complains where the video's structure breaks.
+# Prints "ok", "broken N" (error lines; "File ended prematurely" counts as many) or nothing when there's
+# no telling: it couldn't start (Emby or AIOStreams away), was cut off, or took longer than
+# REPORT_FULL_READ_SECONDS. Only a read that got to the end makes a file "ok". STOP is a command asked
+# every REPORT_STOP_EVERY seconds: once it says yes, the read ends and the function returns 2.
+REPORT_STOP_EVERY=20
 report_full_read() {
-  local out rc=0 n
+  local out rc=0 n log pid t=0 stopped=0 path=$1 stop=${2:-} mark="ninjarr-read-$$-$RANDOM"
   command -v docker >/dev/null || return 1
+  log=$(mktemp) || return 1
+  # Ending "docker exec" from here would leave ffmpeg reading on inside the container. So the time limit
+  # runs in there, and its process id waits in the container's /tmp for report_read_end.
   # Emby's ffmpeg runs only through its own loader and libraries (the launcher next to it expects
   # another install folder; the binary alone says "no such file")
-  out=$(timeout "$REPORT_FULL_READ_SECONDS" docker exec emby /app/emby/lib/ld-linux-x86-64.so.2 --library-path /app/emby/lib \
-        /app/emby/bin/ffmpeg -nostdin -hide_banner -v error \
-        -i "$1" -map 0 -c copy -f null - 2>&1 | head -n 500) || rc=$?
+  # shellcheck disable=SC2016  # the container's shell fills these in
+  ( set -o pipefail
+    docker exec emby sh -c 'm=/tmp/$1; s=$2; shift 2; timeout "$s" "$@" & echo $! >"$m"; wait $!; rc=$?; rm -f "$m"; exit $rc' \
+      sh "$mark" "$REPORT_FULL_READ_SECONDS" /app/emby/lib/ld-linux-x86-64.so.2 --library-path /app/emby/lib \
+      /app/emby/bin/ffmpeg -nostdin -hide_banner -v error -i "$path" -map 0 -c copy -f null - 2>&1 | head -n 500 >"$log" ) >/dev/null 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1; t=$(( t + 1 ))
+    if [[ -n "$stop" ]] && (( t % REPORT_STOP_EVERY == 0 )) && "$stop"; then stopped=1; break; fi
+  done
+  report_read_end "$mark"         # stopped, or more errors than anyone needs: nothing reads on in there
+  wait "$pid" || rc=$?
+  out=$(cat "$log"); rm -f "$log"
+  (( stopped )) && return 2
   (( rc == 124 )) && return 1                                  # took too long: no verdict
   # the file couldn't even be opened: that's the way to it (AIOStreams, the mount), not the video
   grep -qiE 'opening input.*(input/output error|no such file|permission denied|not connected|stale file|timed out)' <<<"$out" && return 1
@@ -53,6 +69,10 @@ report_full_read() {
   if (( n >= 3 )); then printf 'broken %s' "$n"
   elif (( rc == 0 )); then printf 'ok'
   else return 1; fi                                            # stopped before the end: no verdict
+}
+report_read_end() { # report_read_end MARK — ends that read inside the container; nothing to do when it's over
+  # shellcheck disable=SC2016
+  docker exec emby sh -c '[ -f "/tmp/$1" ] || exit 0; kill "$(cat "/tmp/$1")"; rm -f "/tmp/$1"' sh "$1" >/dev/null 2>&1 || true
 }
 
 # ISO 639 codes Emby gives an audio track, by the language names ninjarr's settings use

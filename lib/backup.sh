@@ -13,6 +13,16 @@ BACKUP_EXCLUDES=(
 
 backup_dir() { printf '%s' "${BACKUP_DIR:-$NINJARR_DATA/backups}"; }
 
+# One at a time: a backup, a restore and a download from Google Drive share the folder, and a backup
+# clears away what an interrupted one left there. Waits for the one that's running.
+backup_lock() {
+  mkdir -p "$ROOT/.state"; exec 6>"$ROOT/.state/backup.lock"
+  flock -n 6 && return 0
+  info "a backup or restore is running: waiting for it to finish"
+  flock -w "${BACKUP_WAIT:-3600}" 6 || die "the other backup or restore is still running after an hour — try again later"
+}
+backup_unlock() { exec 6>&-; }
+
 # backup_prune DIR N — keeps the newest N of ninjarr's backups in DIR, deletes the rest
 backup_prune() {
   local dir=$1 n=$2 old
@@ -39,6 +49,7 @@ backup() {
   [[ -d "$NINJARR_DATA/appdata" ]] || die "nothing to back up: $NINJARR_DATA/appdata doesn't exist"
   command -v sqlite3 >/dev/null || die "sqlite3 is missing — run ./bootstrap.sh once, it installs it"
   dir=$(backup_dir); mkdir -p "$dir"; chmod 700 "$dir"
+  backup_lock
   rm -rf "$dir"/.staging.* "$dir"/ninjarr-*.tar.gz.part "$dir"/.ninjarr-restore-*   # leftovers of an interrupted run
   # Make room first: the oldest go before the new one is written, so a disk sized for BACKUP_KEEP
   # backups never needs room for one more.
@@ -108,7 +119,8 @@ backup() {
   backup_prune "$dir" "$keep"   # keep the newest BACKUP_KEEP
 
   [[ "$quiet" == quiet ]] || ok "backup $(basename "$out") ($(du -h "$out" | cut -f1), $n databases) in $dir"
-  mkdir -p "$ROOT/.state"; printf '%s' "$out" >"$ROOT/.state/last-backup"
+  printf '%s' "$out" >"$ROOT/.state/last-backup"
+  backup_unlock
 }
 
 # restore FILE — puts a backup's ninjarr.env and app data in place; the caller then builds as usual
@@ -155,7 +167,8 @@ restore() {
   ok "app data restored from $(basename "$orig")"
 }
 
-# Nightly backup at about 04:30, as a systemd timer (BACKUP_SCHEDULE='off' to skip)
+# Nightly backup at about 03:30, as a systemd timer (BACKUP_SCHEDULE='off' to skip): well before the
+# restart a security update may need at 04:45 (AUTO_REBOOT)
 install_backup_timer() {
   command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] || return 0
   if [[ "${BACKUP_SCHEDULE:-daily}" == off ]]; then
@@ -176,7 +189,7 @@ EOF
 Description=ninjarr nightly backup
 
 [Timer]
-OnCalendar=*-*-* 04:30
+OnCalendar=*-*-* 03:30
 RandomizedDelaySec=20m
 Persistent=true
 
@@ -184,6 +197,6 @@ Persistent=true
 WantedBy=timers.target
 EOF
   systemctl daemon-reload && systemctl enable --now ninjarr-backup.timer >/dev/null 2>&1 \
-    && ok "nightly backup at ~04:30 into $(backup_dir), keeping ${BACKUP_KEEP:-7}" \
+    && ok "nightly backup at ~03:30 into $(backup_dir), keeping ${BACKUP_KEEP:-7}" \
     || warn "could not set up the nightly backup timer"
 }

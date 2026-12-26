@@ -11,11 +11,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def py_set(name):
-    tree = ast.parse((ROOT / "dojo" / "app.py").read_text())
+    tree = ast.parse((ROOT / "dojo" / "jobs.py").read_text())
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == name for t in node.targets):
             return set(ast.literal_eval(node.value))
-    raise AssertionError(f"{name} not found in dojo/app.py")
+    raise AssertionError(f"{name} not found in dojo/jobs.py")
 
 
 def bash(script):

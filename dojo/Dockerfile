@@ -2,7 +2,7 @@
 # fresh install never runs into Docker Hub's anonymous pull limit.
 FROM lscr.io/linuxserver/baseimage-alpine:3.22
 
-RUN apk add --no-cache python3 py3-flask py3-requests py3-cryptography
+RUN apk add --no-cache python3 py3-flask py3-requests py3-cryptography py3-waitress
 
 WORKDIR /app
 COPY *.py ./

@@ -12,10 +12,12 @@ import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
-from pathlib import Path
 
-DB = Path("/dojo-data/history.db")
+from common import OWN
+
+DB = OWN / "history.db"
 POLL = 5            # seconds between looks at what's playing
+CARRY_ON = 900      # Dojo was away for at most this long (an update): a play that still runs is the same play
 MIN_WATCHED = 60    # a play counts from a minute of watching (skips zapping and previews)
 
 # every column a play has; the table gains new ones by itself when Dojo is updated
@@ -85,6 +87,7 @@ class Recorder:
     def __init__(self, sample, on_change=None, backfill=None):
         self.sample, self.on_change, self.backfill = sample, on_change, backfill
         self.active = {}
+        self.born = None    # the first look
         self.sig = None
 
     def start(self):
@@ -117,13 +120,30 @@ class Recorder:
                         pass
             time.sleep(POLL)
 
+    def carried_on(self, db, p, now):
+        """The play that was running when Dojo stopped, if this is the same one: same person, player and title."""
+        r = db.execute("SELECT id, started, last, watched, paused, position FROM plays WHERE origin IS NULL AND last >= ? "
+                       "AND user IS ? AND device IS ? AND client IS ? AND item_id IS ? AND title IS ? ORDER BY last DESC LIMIT 1",
+                       (now - CARRY_ON, *(p.get(c) for c in ("user", "device", "client", "item_id", "title")))).fetchone()
+        if not r or r["id"] in {a["id"] for a in self.active.values()}:
+            return None
+        # what was watched while Dojo was away, as far as the player moved on
+        moved = (p.get("position") or 0) - (r["position"] or 0)
+        seen = moved if 0 < moved <= now - r["last"] + POLL * 2 else 0
+        return {"id": r["id"], "t": now, "watched": r["watched"] + seen, "paused": r["paused"], "started": r["started"]}
+
     def step(self, db, now_playing, now=None):
         now = now or time.time()
+        self.born = self.born or now
         seen = set()
         for p in now_playing:
             k = p["key"]
             seen.add(k)
             a = self.active.get(k)
+            if a is None and now - self.born < 120:
+                a = self.carried_on(db, p, now)
+                if a:
+                    self.active[k] = a
             if a is None:
                 a = self.active[k] = {"id": f"{int(now)}-{abs(hash(k)) % 10**8}", "t": now, "watched": 0.0, "paused": 0.0, "started": now}
             dt = now - a["t"]

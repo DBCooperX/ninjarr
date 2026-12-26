@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import requests
+import web
 from flask import Flask, Response, g, jsonify, request, session
 from flask.sessions import SecureCookieSessionInterface
 
@@ -440,20 +441,12 @@ def index():
     return Response(PAGE, mimetype="text/html", headers={"Cache-Control": "no-cache"})
 
 
-@app.get("/static/<name>")
+@app.get("/static/<path:name>")
 def static_file(name):
-    if name not in STATIC:
-        return Response(status=404)
-    return Response((HERE / "static" / name).read_bytes(), mimetype="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    return web.static_answer(name, STATIC)
 
 
-@app.after_request
-def headers(r):
-    r.headers.setdefault("X-Frame-Options", "DENY")
-    r.headers.setdefault("X-Content-Type-Options", "nosniff")
-    r.headers.setdefault("Referrer-Policy", "same-origin")
-    return r
-
+app.after_request(web.headers)
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001, threaded=True)
+    web.serve(app, 5001, threads=24)

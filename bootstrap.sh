@@ -24,7 +24,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="2.8.0"
+NINJARR_VERSION="2.9.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -353,15 +353,19 @@ main() {
     restore)
       [[ -n "${2:-}" ]] || die "which backup? ./bootstrap.sh restore /path/to/ninjarr-<date>.tar.gz"
       preflight
+      backup_lock
       # just a name (Dojo's restore button): one of ninjarr's own backups, from the backup folder
       if [[ "$2" != */* ]]; then env_load || true; restore "$(backup_dir)/$2"; else restore "$2"; fi
+      backup_unlock
       build_stack
       summary ;;
     restore-drive) # restore-drive NAME — a backup from Google Drive (Dojo's restore button there)
       [[ -n "${2:-}" ]] || die "which one? ./bootstrap.sh restore-drive ninjarr-<date>.tar.gz.gpg"
       preflight
       env_load || die "no ninjarr.env — on a fresh VM, download the file and use ./bootstrap.sh restore FILE"
+      backup_lock
       drive_fetch "$2"; restore "$DRIVE_FETCHED"
+      backup_unlock
       build_stack
       summary ;;
     *) die "unknown command '$cmd' — try ./bootstrap.sh help" ;;

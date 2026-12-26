@@ -289,22 +289,24 @@ arr_quality() {
   [[ "$min" == 700 ]] && summary+=", ${lang} only"
   ok "$APP_NAME: quality profile '$QUALITY_PROFILE_NAME' — $summary"
 
-  # Stock profiles (Any, HD-1080p, …) only invite picking the wrong one. Remove the unused ones,
-  # and move anything that still uses one over to ours first.
-  arr_prune_profiles "$pid"
+  arr_stock_profiles "$pid"
 }
 
-arr_prune_profiles() { # arr_prune_profiles KEEP_ID
-  local keep=$1 pid items=movie field=qualityProfileId
+# The profiles Sonarr and Radarr come with only invite picking the wrong one: titles on them move to
+# ninjarr's, then they go. A profile someone made, and the titles on it, stay as they are.
+STOCK_PROFILES='["Any", "SD", "HD-720p", "HD-1080p", "Ultra-HD", "HD - 720p/1080p"]'
+arr_stock_profiles() { # arr_stock_profiles OURS_ID
+  local ours=$1 stock id items=movie moved=0
   [[ "$APP" == sonarr ]] && items=series
-  # titles on another profile move to ours
-  local moved=0
-  for pid in $(api GET "$BASE/$items" | jq -r --argjson k "$keep" '.[] | select(.qualityProfileId != $k) | .id'); do
-    api PUT "$BASE/$items/$pid" "$(api GET "$BASE/$items/$pid" | jq -c --argjson k "$keep" --arg f "$field" '.[$f] = $k')" >/dev/null && moved=$((moved+1))
+  stock=$(api GET "$BASE/qualityprofile" | jq -c --argjson k "$ours" --argjson s "$STOCK_PROFILES" \
+    '[.[] | select(.id != $k and (.name as $n | $s | index([$n]) != null)) | .id]') || return 0
+  [[ -n "$stock" && "$stock" != "[]" ]] || return 0
+  for id in $(api GET "$BASE/$items" | jq -r --argjson s "$stock" '.[] | select(.qualityProfileId as $p | $s | index([$p]) != null) | .id'); do
+    api PUT "$BASE/$items/$id" "$(api GET "$BASE/$items/$id" | jq -c --argjson k "$ours" '.qualityProfileId = $k')" >/dev/null && moved=$((moved+1))
   done
   (( moved )) && info "$APP_NAME: $moved title(s) moved to the '$QUALITY_PROFILE_NAME' profile"
-  for pid in $(api GET "$BASE/qualityprofile" | jq -r --argjson k "$keep" '.[] | select(.id != $k) | .id'); do
-    api DELETE "$BASE/qualityprofile/$pid" >/dev/null || true
+  for id in $(jq -r '.[]' <<<"$stock"); do
+    api DELETE "$BASE/qualityprofile/$id" >/dev/null || true
   done
   return 0
 }
@@ -346,11 +348,15 @@ prowlarr_link() { # prowlarr_link Sonarr|Radarr URL KEY
 
 # Generic Newznab indexers from the wizard. Redirect is on: Prowlarr hands Sonarr/Radarr the
 # indexer's own NZB link and the arr fetches it, so the indexer sees a normal arr grab — never
-# Prowlarr, and never AIOStreams.
+# Prowlarr, and never AIOStreams. .state/added/indexers names the ones ninjarr added: one renamed in
+# Settings is renamed here, one removed there goes here too. What was added in Prowlarr itself stays.
 prowlarr_indexers() {
-  local n i name url key preset apipath existing schema schemas payload
+  local n i name url key preset apipath existing all ours schema schemas payload added="$ROOT/.state/added/indexers"
   n=$(jq length <<<"${INDEXERS:-[]}")
-  (( n )) || { info "Prowlarr: no indexers in ninjarr.env — add them in Prowlarr"; return 0; }
+  mkdir -p "${added%/*}"; ours=$(jq -Rsc 'split("\n") | map(select(. != ""))' "$added" 2>/dev/null) || ours='[]'
+  ours=$(jq -c --argjson want "${INDEXERS:-[]}" '. - [$want[].name]' <<<"$ours")     # no longer in Settings under that name
+  (( n )) || info "Prowlarr: no indexers in ninjarr.env — add them in Prowlarr"
+  (( n )) || [[ "$ours" != "[]" ]] || return 0
   schemas=$(api GET "$BASE/indexer/schema" | jq -c '[.[] | select(.implementation == "Newznab")]')
   [[ "$(jq length <<<"${schemas:-[]}")" -gt 0 ]] || { warn "Prowlarr: no Newznab indexer type"; return 1; }
   for ((i = 0; i < n; i++)); do
@@ -358,7 +364,10 @@ prowlarr_indexers() {
     preset=$(jq -r ".[$i].preset // empty" <<<"$INDEXERS"); apipath=$(jq -r ".[$i].apiPath // \"/api\"" <<<"$INDEXERS")
     # Prowlarr's own definition when the indexer is one it knows (right categories and limits)
     schema=$(jq -c --arg p "$preset" '([.[] | select($p != "" and .name == $p)] + [.[] | select(.name == "Generic Newznab")] + .)[0]' <<<"$schemas")
-    existing=$(api GET "$BASE/indexer" | jq -c --arg n "$name" '[.[] | select(.name == $n)][0] // empty')
+    all=$(api GET "$BASE/indexer") || { warn "Prowlarr: could not read its indexers — see log"; return 1; }
+    # by its name; or the one ninjarr added for the same address under a name that's gone from Settings
+    existing=$(jq -c --arg n "$name" --arg u "$url" --argjson ours "$ours" '
+      ([.[] | select(.name == $n)] + [.[] | select((.name as $x | $ours | index([$x])) != null and any(.fields[]?; .name == "baseUrl" and .value == $u))])[0] // empty' <<<"$all")
     payload=$(jq -c --arg n "$name" --arg u "$url" --arg k "$key" --arg a "$apipath" '
       .name = $n | .enable = true | .redirect = true | .appProfileId = (.appProfileId // 1)
       | .fields |= map(
@@ -376,6 +385,10 @@ prowlarr_indexers() {
       warn "Prowlarr: adding $name failed — check its URL and API key (see log)"
     fi
   done
+  while IFS=$'\t' read -r i name; do
+    api DELETE "$BASE/indexer/$i" >/dev/null && info "Prowlarr: indexer $name removed, as in Settings" || warn "Prowlarr: removing $name failed — see log"
+  done < <(api GET "$BASE/indexer" | jq -r --argjson ours "$ours" '.[] | select(.name as $x | $ours | index([$x]) != null) | "\(.id)\t\(.name)"' || true)
+  jq -r '.[].name' <<<"${INDEXERS:-[]}" >"$added"
   api POST "$BASE/command" '{"name":"ApplicationIndexerSync"}' >/dev/null || true
 }
 

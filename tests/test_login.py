@@ -1,27 +1,16 @@
 """Dojo's login: any password setup accepts gets in, and a changed one ends every older sign-in."""
-import sys
-
 import pytest
 
+import app
 import common
+import settings
+from login import _failures
 
 
-@pytest.fixture(scope="module")
-def dojo(tmp_path_factory):
-    root = tmp_path_factory.mktemp("ninjarr")
-    (root / ".state").mkdir()
-    old = {k: getattr(common, k) for k in ("ROOT", "ENV_FILE", "STATE", "JOBS", "DOJO_STATE", "PENDING", "QUALITY_DISMISSED", "DATA")}
-    common.ROOT, common.ENV_FILE, common.STATE = root, root / "ninjarr.env", root / ".state"
-    common.JOBS, common.DOJO_STATE = root / ".state/jobs", root / ".state/dojo"
-    common.PENDING, common.DATA = common.DOJO_STATE / "ninjarr.env", root / "data"
-    sys.modules.pop("app", None)
-    import app
-    app.time.sleep, sleep = (lambda s: None), app.time.sleep      # a wrong login waits a second
-    yield app
-    app.time.sleep = sleep
-    sys.modules.pop("app", None)
-    for k, v in old.items():
-        setattr(common, k, v)
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    common.STATE.mkdir(exist_ok=True)
+    monkeypatch.setattr("time.sleep", lambda s: None)      # a wrong login waits a second
 
 
 def env(pw):
@@ -33,20 +22,20 @@ def login(c, pw, user="admin"):
 
 
 @pytest.mark.parametrize("pw", ["sample-password-1", "schöner-password-12", "пароль-пароль", "p&<>\"$(x)`\\ 日本"])
-def test_any_password_gets_in(dojo, pw):
+def test_any_password_gets_in(pw):
     env(pw)
-    dojo._failures.clear()
-    c = dojo.app.test_client()
+    _failures.clear()
+    c = app.app.test_client()
     assert login(c, "wröng-password") == 401 and login(c, pw, "ädmin") == 401
     assert c.get("/api/jobs").status_code == 401
     assert login(c, pw) == 200
     assert c.get("/api/jobs").status_code == 200
 
 
-def test_a_new_password_ends_older_sign_ins(dojo):
+def test_a_new_password_ends_older_sign_ins():
     env("sample-password-1")
-    dojo._failures.clear()
-    phone = dojo.app.test_client()
+    _failures.clear()
+    phone = app.app.test_client()
     assert login(phone, "sample-password-1") == 200
     env("sample-password-2")
     assert phone.get("/api/jobs").status_code == 401 and not phone.get("/api/session").json["authed"]
@@ -54,10 +43,10 @@ def test_a_new_password_ends_older_sign_ins(dojo):
     assert phone.get("/api/jobs").status_code == 200
 
 
-def test_changing_the_password_in_dojo(dojo):
+def test_changing_the_password_in_dojo():
     env("sample-password-1")
-    dojo._failures.clear()
-    here, phone = dojo.app.test_client(), dojo.app.test_client()
+    _failures.clear()
+    here, phone = app.app.test_client(), app.app.test_client()
     assert login(here, "sample-password-1") == 200 and login(phone, "sample-password-1") == 200
     change = lambda cur, new: here.post("/api/password", json={"current": cur, "new": new}, headers={"X-Dojo": "1"})
     assert change("wrong", "sample-password-2").status_code == 400
@@ -71,3 +60,25 @@ def test_changing_the_password_in_dojo(dojo):
     # this device stays signed in, the other one signs in again
     assert here.get("/api/jobs").status_code == 200 and phone.get("/api/jobs").status_code == 401
     assert change("neues-pässwort-2", "sample-password-3").status_code == 409      # the apps are still being set up
+
+
+def test_saving_does_only_what_the_change_needs():
+    base = {"ADMIN_USER": "admin", "ADMIN_PASSWORD": "sample-password-1", "USENET_PROVIDERS": '[{"host": "a"}]', "INDEXERS": "[]",
+            "REPORTS": "no", "PREFERRED_LANGUAGE": "German", "DOMAIN": "", "BACKUP_KEEP": "7"}
+    job = lambda **new: settings.job_for({**base, "AUTO_REPLACE": "yes", "DISCORD_WEBHOOK": "", **new}, base)
+    assert job() == "settings"                                       # nothing changed; one the file doesn't have is at its default
+    assert job(USENET_PROVIDERS='[{"host":"a"}]') == "settings"      # the same, written differently
+    assert job(BACKUP_KEEP="14", AUTO_REPLACE="no") == "settings"
+    assert job(INDEXERS='[{"name":"One"}]', BACKUP_KEEP="14") == "wire"
+    assert job(PREFERRED_LANGUAGE="English") == "wire"
+    assert job(PREFERRED_LANGUAGE="English", REPORTS="yes") == "apply"
+    assert job(DOMAIN="example.org", DISCORD_WEBHOOK="x") == "apply"
+    assert settings.job_for({"BACKUP_KEEP": "14"}, {**base, "USENET_PROVIDERS": "[]"}) == "apply"      # first setup
+    # after one that stopped half way, everything
+    d = common.JOBS / "20261226-120000-abcdef"
+    d.mkdir(parents=True)
+    (d / "cmd").write_text("apply\n")
+    (d / "status").write_text("failed\n")
+    assert job(BACKUP_KEEP="14") == "apply"
+    (d / "status").write_text("ok\n")
+    assert job(BACKUP_KEEP="14") == "settings"

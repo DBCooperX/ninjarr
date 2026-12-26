@@ -255,16 +255,20 @@ wire_bazarr() {
 # Subtitle providers that work without an account, plus OpenSubtitles.com when its login is in
 # ninjarr.env. Providers you enabled yourself are kept.
 bazarr_providers() {
-  local cur want p
+  local cur want p added="$ROOT/.state/added/opensubtitles"
   cur=$(bazarr_api GET /api/system/settings | jq -c '.general.enabled_providers // []') || { warn "Bazarr: could not read providers"; return 1; }
   want=$(jq -c '. + ["podnapisi", "gestdown"] | unique' <<<"$cur")
   local -a args=()
   if [[ -n "${OPENSUBTITLES_USER:-}" && -n "${OPENSUBTITLES_PASS:-}" ]]; then
     want=$(jq -c '. + ["opensubtitlescom"] | unique' <<<"$want")
     args+=("settings-opensubtitlescom-username=$OPENSUBTITLES_USER" "settings-opensubtitlescom-password=$OPENSUBTITLES_PASS")
+  elif [[ -f "$added" ]]; then      # its login was here before and is gone from Settings: ninjarr turns off what it turned on
+    want=$(jq -c '. - ["opensubtitlescom"]' <<<"$want")
+    args+=("settings-opensubtitlescom-username=" "settings-opensubtitlescom-password=")
   fi
   for p in $(jq -r '.[]' <<<"$want"); do args+=("settings-general-enabled_providers=$p"); done
   if bazarr_api POST /api/system/settings "${args[@]}" >/dev/null; then
+    if [[ -n "${OPENSUBTITLES_USER:-}" && -n "${OPENSUBTITLES_PASS:-}" ]]; then mkdir -p "${added%/*}"; : >"$added"; else rm -f "$added"; fi
     ok "Bazarr: subtitle providers $(jq -r 'join(", ")' <<<"$want")"
   else
     warn "Bazarr: setting subtitle providers failed — see log"

@@ -188,6 +188,7 @@ EOF
 # Restart the VM a few seconds from now, so the job that asked for it can still report back
 reboot_host() {
   command -v systemd-run >/dev/null || die "no systemd here — restart the machine yourself"
+  backup_lock; backup_unlock      # a backup that's running finishes first
   systemd-run --on-active=8s --unit="ninjarr-reboot-$(date +%s)" /bin/systemctl reboot >/dev/null \
     && ok "restarting in a few seconds — Dojo is back in about a minute" || die "could not schedule the restart"
 }

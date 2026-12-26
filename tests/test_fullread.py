@@ -141,3 +141,12 @@ def test_failed_grabs_are_dropped_after_90_days(tmp_path):
     run(tmp_path, data, "cut_housekeeping")
     assert state(tmp_path, "cutcheck.failed").split()[:2] == ["sonarr", "12"]
     assert "radarr" not in state(tmp_path, "cutcheck.failed")
+
+
+def test_someone_pressing_play_puts_the_read_off(tmp_path):
+    data, link = setup(tmp_path, "ok")
+    again = 'report_full_read() { echo "$1 $2" >>"$ROOT/reads"; return 2; }; verify_files'
+    run(tmp_path, data, again)
+    assert (tmp_path / "reads").read_text() == "/library/tv/Show/Season 1/e01.mkv cut_watching\n"
+    assert str(link) in state(tmp_path, "cutcheck.review") and state(tmp_path, "cutcheck.verify") == ""     # next in line again
+    assert state(tmp_path, "cutcheck.verified") == ""

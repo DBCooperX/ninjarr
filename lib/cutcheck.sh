@@ -242,7 +242,8 @@ keep_file() {
 
 # Full read: a file on the list is read once from start to end through Emby's own ffmpeg (the same
 # whole-file read a viewer's report gets, lib/reports.sh), in the background, one file at a time and
-# only while nobody is watching (it pulls the whole file from usenet). ffmpeg complains where the
+# only while nobody is watching (it pulls the whole file from usenet; someone pressing play ends it, and
+# it starts over later). ffmpeg complains where the
 # video breaks, and AIOStreams logs any zeros it served on the way. Damage found: the release is
 # replaced (unless paused or past the daily limit: then it waits for you, read again a day later).
 # Nothing found: the file stays (a fetch that failed once). A read that can't finish (Emby away,
@@ -283,13 +284,15 @@ cut_watching() {
   (( ${n:-0} > 0 ))
 }
 
-# cut_full_read LINK — "ok", "broken DETAIL" or nothing (couldn't finish): the whole file once, and
-# what AIOStreams logged while serving it
+# cut_full_read LINK — "ok", "broken DETAIL", "watching" (someone pressed play) or nothing (couldn't
+# finish): the whole file once, and what AIOStreams logged while serving it
 cut_full_read() {
-  local link=$1 tgt start fr lz
+  local link=$1 tgt start fr lz rc=0
   tgt=$(cut_target "$link") || return 0
   start=$(date +%s)
-  fr=$(report_full_read "/library/${link#"$NINJARR_DATA/library/"}") || fr=""
+  fr=$(report_full_read "/library/${link#"$NINJARR_DATA/library/"}" cut_watching) || rc=$?
+  (( rc == 0 )) || fr=""
+  (( rc == 2 )) && { printf 'watching'; return 0; }
   if [[ $fr == ok ]]; then
     lz=$(report_log_zeros "$tgt" "$start")
     [[ -z "$lz" ]] || fr="broken zeros"
@@ -322,6 +325,9 @@ verify_files() {
     # you pressed Replace or Keep meanwhile: that stands
     if ! awk -F'\t' -v id="$id" '$2 == id { f = 1 } END { exit !f }' "$rev" 2>/dev/null; then cut_verify_set "$id"; continue; fi
     case $fr in
+      watching)
+        cut_verify_set "$id"
+        cut_say "someone started watching — the full read of ${link##*/} starts over later" info; break ;;
       ok)
         cut_review_take "$id" >/dev/null || true
         cut_checked ok "$link" "$tgt"

@@ -2,7 +2,8 @@
 # ninjarr — trying a newer app version than ninjarr tested, safely, without waiting for a release.
 #
 #   ./bootstrap.sh try-version APP TAG   snapshot APP's data, move it to TAG, run the full check;
-#                                        if anything fails, put the old version and data back
+#                                        if anything fails that worked before, put the old version and
+#                                        data back
 #   ./bootstrap.sh revert-version APP    go back to the version (and data) from before the try
 #
 # A tried version is a *_TAG line in ninjarr.env, which overrides versions.env. Once a ninjarr
@@ -50,8 +51,18 @@ app_up() { # app_up APP — pull its image, (re)start it, wait until it answers
   wait_http "${1^}" "http://localhost:$(app_port "$1")" 300
 }
 
+# What fails now and didn't in the check before (the names in BEFORE)
+new_failures() { # new_failures BEFORE… — one per line, from D_FAILED
+  local f b known
+  for f in "${D_FAILED[@]}"; do
+    known=0; for b in "$@"; do [[ "$b" == "$f" ]] && known=1; done
+    (( known )) || printf '%s\n' "$f"
+  done
+}
+
 try_version() { # try_version APP TAG
-  local app=$1 tag=$2 key from snap ts
+  local app=$1 tag=$2 key from snap ts new steps=$STEP_N
+  local -a before=()
   [[ " ${TRY_APPS[*]} " == *" $app "* ]] || die "not an app ninjarr runs: $app"
   [[ "$tag" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "not a version: $tag"
   env_load || die "no ninjarr.env — run ./bootstrap.sh first"
@@ -60,6 +71,10 @@ try_version() { # try_version APP TAG
   [[ "$from" == "$tag" ]] && { ok "$app already runs $tag"; return 0; }
   # shellcheck disable=SC2034  # read by step() in lib/ui.sh
   STEP_TOTAL=3
+  info "checking how things are before the change"
+  doctor >>"$LOG" 2>&1 || before=("${D_FAILED[@]}")
+  STEP_N=$steps
+  (( ${#before[@]} == 0 )) || info "not working already, so it won't count against ${app^} $tag: $(printf '%s\n' "${before[@]}" | paste -sd ';' | sed 's/;/; /g')"
   step "Snapshot of ${app^} $from"
   ts=$(date +%Y%m%d-%H%M%S); mkdir -p "$TRY_DIR"; chmod 700 "$TRY_DIR"
   snap="$(backup_dir)/try-$app-$ts.tar.gz"; mkdir -p "$(backup_dir)"
@@ -73,12 +88,15 @@ try_version() { # try_version APP TAG
   step "${app^} $tag"
   env_set "$key" "$tag"; env_save
   if app_up "$app"; then
-    if doctor; then
+    doctor || true
+    new=$(new_failures "${before[@]}")
+    if [[ -z "$new" ]]; then
       rm -f "$TRY_DIR/$app.failed.json"
       jq '.state = "running"' "$TRY_DIR/$app.json" >"$TRY_DIR/$app.json.new" && mv "$TRY_DIR/$app.json.new" "$TRY_DIR/$app.json"
       ok "${app^} runs $tag. If something feels off later: Dojo → Server → App versions → Go back (or ./bootstrap.sh revert-version $app)"
       return 0
     fi
+    warn "new since the change: $(paste -sd ';' <<<"$new" | sed 's/;/; /g')"
   fi
   warn "${app^} $tag didn't pass — going back to $from"
   jq '.state = "rolled back"' "$TRY_DIR/$app.json" >"$TRY_DIR/$app.failed.json"

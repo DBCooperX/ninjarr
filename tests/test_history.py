@@ -68,3 +68,42 @@ def test_recorder_counts_watching_and_drops_zapping(db):
     rec.step(db, [], now=t + 400)
     rows = {r["title"]: r["watched"] for r in db.execute("SELECT title, watched FROM plays")}
     assert rows == {"Film": 145.0}
+
+
+def play(**kw):
+    return {"key": "s1-7", "user": "guest", "device": "Living room TV", "client": "Emby for Samsung", "item_id": "7", "title": "Low Tide S01E01",
+            "via": "usenet", "kind": "episode", "grp": "Low Tide", "position": 0, "paused": False, **kw}
+
+
+def plays(db):
+    return [(round(r["watched"]), round(r["last"] - r["started"])) for r in db.execute("SELECT * FROM plays ORDER BY started")]
+
+
+def test_a_play_goes_on_after_dojo_restarted(db):
+    t = 1_800_000_000
+    before = history.Recorder(None)
+    for i in range(0, 125, 5):
+        before.step(db, [play(position=i)], t + i)
+    # an update takes three minutes, the film runs on; the session's own key can be another one
+    after = history.Recorder(None)
+    after.step(db, [play(key="s2-7", position=300)], t + 300)
+    after.step(db, [play(key="s2-7", position=305)], t + 305)
+    assert plays(db) == [(305, 305)]
+
+
+def test_what_is_another_play_after_a_restart(db):
+    t = 1_800_000_000
+    history.Recorder(None).step(db, [play(), play(key="b", device="Phone")], t)
+    after = history.Recorder(None)
+    after.step(db, [play(position=0, item_id="8", title="Low Tide S01E02"), play(key="b", device="Phone", user="mara")], t + 60)
+    assert len(plays(db)) == 4
+    # long after, the same episode again is a second play
+    history.Recorder(None).step(db, [play()], t + 3600)
+    assert db.execute("SELECT COUNT(*) FROM plays WHERE started = ?", (t + 3600,)).fetchone()[0] == 1
+    # stopped and started again while Dojo ran: two plays, as before
+    r = history.Recorder(None)
+    r.step(db, [play(user="jon")], t + 5000)
+    r.step(db, [play(user="jon")], t + 5025)
+    r.step(db, [], t + 5200)
+    r.step(db, [play(user="jon")], t + 5210)
+    assert db.execute("SELECT COUNT(*) FROM plays WHERE user = 'jon'").fetchone()[0] == 2

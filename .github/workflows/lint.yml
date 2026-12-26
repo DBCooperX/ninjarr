@@ -46,13 +46,26 @@ jobs:
       - name: syntax-check the dojo backend
         run: |
           python3 -m py_compile dojo/*.py dojo/catalog/update.py ci/newer_versions.py
-          node --check dojo/static/dojo.js && node --check dojo/static/sw.js
+          for f in dojo/static/*.js; do node --check "$f" || exit 1; done
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - name: test the dojo backend's numbers with made-up data
         run: |
           python -m pip install --quiet pytest flask requests cryptography
           python -m pytest -q tests
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: open every Dojo page in a browser, on a desktop and a phone, with made-up apps and data
+        run: |
+          python -m pip install --quiet pytest flask requests cryptography waitress playwright
+          python -m playwright install --with-deps chromium
+          python -m pytest -q tests/browser
 
   env-example:
     runs-on: ubuntu-latest
