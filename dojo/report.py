@@ -336,16 +336,6 @@ def own_reports():
     return sorted(out, key=lambda r: -(r.get("at") or 0))
 
 
-def queued(uid):
-    n = 0
-    for f in QUEUE.glob("*") if QUEUE.exists() else []:
-        try:
-            n += json.loads(f.read_text()).get("user") == uid
-        except (OSError, ValueError):
-            pass
-    return n
-
-
 def hand_in(req):
     QUEUE.mkdir(parents=True, exist_ok=True)
     name = f"{req['id']}-{req['action']}"

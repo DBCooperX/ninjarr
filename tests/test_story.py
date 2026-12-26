@@ -1,17 +1,14 @@
 """A title's story across the apps (dojo/story.py)."""
-from story import belongs, build_story, find_item, norm, split_year
+from story import belongs, build_story, ep_span, norm, split_year
 
 
 def ts(s):
     return {"a": 100, "b": 200, "c": 300, "d": 400}.get(s, 0)
 
 
-def test_find_item_matches_marks_and_year():
-    items = [{"id": 1, "title": "Some Film", "year": 1999}, {"id": 2, "title": "Some Film", "year": 2001}]
-    assert find_item(items, "Some Film (2001)")["id"] == 2
-    assert find_item([{"id": 3, "title": "Marvel's Agents of S.H.I.E.L.D."}], "Marvels Agents of SHIELD")["id"] == 3
-    assert find_item(items, "Other") is None
-    assert split_year("Show") == ("Show", None) and norm("A.B c!") == "abc"
+def test_names_compare_without_marks():
+    assert split_year("Show") == ("Show", None) and split_year("Some Film (2001)") == ("Some Film", 2001)
+    assert norm("A.B c!") == "abc" and norm("Die Brücke") == norm("Die.Bruecke")
 
 
 def test_story_orders_and_labels_events():
@@ -31,19 +28,37 @@ def test_story_orders_and_labels_events():
     assert st["events"][5]["tone"] == "you" and st["events"][-1]["tone"] == "good" and st["earlier"] == 0
 
 
-def test_story_keeps_the_newest():
-    plays = [{"started": t, "user": "u", "kind": "movie", "watched": 60} for t in range(1, 51)]
-    st = build_story("Film (2001)", "movie", [], [], [], [], plays, ts, limit=40)
-    assert len(st["events"]) == 40 and st["earlier"] == 10 and st["events"][0]["t"] == 11
+def play(t, user="u", ep=None, **kw):
+    return {"started": t, "user": user, "kind": "episode" if ep else "movie", "season": 1 if ep else None, "episode": ep, "watched": 60, **kw}
 
 
-def test_find_item_by_another_name_or_by_emby_ids():
-    sonarr = [{"id": 7, "title": "The Lord of the Rings: The Rings of Power", "tvdbId": 367506, "alternateTitles": [{"title": "LOTR Rings of Power"}]}]
-    emby = [{"Name": "Der Herr der Ringe: Die Ringe der Macht", "ProviderIds": {"Tvdb": "367506"}}]
-    assert find_item(sonarr, "LOTR Rings of Power")["id"] == 7
-    assert find_item(sonarr, "Der Herr der Ringe: Die Ringe der Macht") is None
-    assert find_item(sonarr, "Der Herr der Ringe: Die Ringe der Macht", emby)["id"] == 7
-    assert find_item([{"id": 1, "title": "Die Brücke"}], "Die Bruecke")["id"] == 1
+def test_plays_in_a_row_are_one_line():
+    plays = [play(100 + t, f"u{t % 5}") for t in range(50)]
+    st = build_story("Film (2001)", "movie", [], [], [], [], plays, ts)
+    assert [e["what"] for e in st["events"]] == ["Watched 50 times by 5 people"] and st["earlier"] == 0
+    e = st["events"][0]
+    assert (e["since"], e["t"], e["sub"]) == (100, 149, "u0, u1, u2, u3 and 1 more")
+    one = build_story("Show", "episode", [], [], [], [], [play(100, ep=1), play(200, ep=3)], ts)["events"]
+    assert one[0]["what"] == "u watched 2 times" and one[0]["ep"] == "S01E01–E03"
+
+
+def test_the_play_before_a_report_keeps_its_own_line():
+    plays = [play(100, "a"), play(200, "b"), play(300, "guest")]
+    reps = [{"at": 310, "name": "guest", "kind": "stops", "title": "Film", "status": "done"}]
+    whats = [e["what"] for e in build_story("Film (2001)", "movie", [], [], [], reps, plays, ts)["events"]]
+    assert whats == ["Watched 2 times by 2 people", "guest watched 1 min", "guest reported: it stops or hangs"]
+
+
+def test_a_season_pack_is_one_line_and_what_matters_is_never_cut():
+    when = lambda s: int(s)
+    pack = [{"eventType": "grabbed", "date": str(1000 + n), "sourceTitle": "Show.S01.1080p", "episode": {"seasonNumber": 1, "episodeNumber": n}} for n in range(1, 11)]
+    singles = [{"eventType": "grabbed", "date": str(100000 + n * 100000), "sourceTitle": f"Show.S02E{n:02d}", "episode": {"seasonNumber": 2, "episodeNumber": n}} for n in range(1, 61)]
+    reqs = [{"createdAt": "5", "requestedBy": {"displayName": "guest"}}]
+    st = build_story("Show", "episode", pack, reqs, [], [], [], when)
+    assert [(e["what"], e["ep"]) for e in st["events"]] == [("Requested by guest", ""), ("Release picked", "S01E01–E10")]
+    st = build_story("Show", "episode", pack + singles, reqs, [], [], [], when, limit=40)
+    assert st["events"][0]["what"] == "Requested by guest" and len(st["events"]) == 41 and st["earlier"] == 21
+    assert ep_span(["S01E02", "S03E01"]) == "S01–S03" and ep_span(["", ""]) == ""
 
 
 def test_checks_and_reports_belong_to_a_title_by_any_of_its_names():

@@ -336,11 +336,11 @@ def checks(state, hs, check):
     if wait_now is not None and wait_now >= 10:
         out.append(check("Server", "Waiting for memory", "warn",
                          f"Apps spent {wait_now:.0f}% of the last minute waiting for memory: the VM is short of it right now. "
-                         "Dojo → Server shows which app holds the most.", more))
+                         "Dojo → Server shows which app holds the most.", more, todo="The server is short of memory"))
     elif worst and worst["some"] >= 25:
         out.append(check("Server", "Waiting for memory", "warn",
                          f"At {at(worst['t'])} apps spent {worst['some']:.0f}% of five minutes waiting for memory — the VM was short "
-                         "of it then. Dojo → Server shows who held what.", more))
+                         "of it then. Dojo → Server shows who held what.", more, todo="The server was short of memory"))
 
     mem = (hs or {}).get("memory") or {}
     limits = {a["name"]: a.get("limit_mb") for a in mem.get("apps") or []}
@@ -356,7 +356,7 @@ def checks(state, hs, check):
         out.append(check("Server", "Memory trend", "warn",
                          f"{nice(name)} has grown about {t['per_day']} MB a day for {t['days']:g} days and reaches its "
                          f"{gb(limits.get(name) or 0)} ceiling {when}. Restarting it frees the memory for now.",
-                         {"job": f"restart {name}", "label": f"Restart {nice(name)}"}))
+                         {"job": f"restart {name}", "label": f"Restart {nice(name)}"}, todo=f"{nice(name)} uses more and more memory"))
 
     sw_total, sw_used = lv.get("swap_mb"), lv.get("swap_used_mb")
     if sw_total:
@@ -364,7 +364,8 @@ def checks(state, hs, check):
         if sw_used > 0.25 * sw_total and len(held) >= 100 and min(held) > 0.15 * sw_total:
             out.append(check("Server", "Swap", "warn",
                              f"{gb(sw_used)} of {gb(sw_total)} swap has stayed in use all day: the apps need more memory than the VM "
-                             "has, and run slower for it. Give the VM more memory, or lower an app's ceiling in ninjarr.env.", more))
+                             "has, and run slower for it. Give the VM more memory, or lower an app's ceiling in ninjarr.env.", more,
+                             todo="The apps need more memory than the server has"))
 
     return out
 

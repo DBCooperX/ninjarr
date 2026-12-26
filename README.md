@@ -90,13 +90,13 @@ Dojo has five pages. Each one starts with at most three numbers, then only what 
 |---|---|
 | **Home** | Does anything need me? One list from every app, each item with its button. Below it: every app one click away, who's watching now, the week in three numbers, and the chain from request to play. |
 | **Library** | Are the files healthy and complete? Every damaged copy and what became of it in one list, plus what's still missing, requests, indexers and the checks that run in the background. |
-| **Watching** | Who watched what, and how it played. Tap any title for its story. |
+| **Watching** | Who watched what, and how it played. |
 | **Server** | Updates, backups, each app's address and memory, the VM itself, and the tools. |
-| **Settings** | Every setup answer, editable and tested. *Save and apply* re-wires the apps. |
+| **Settings** | Every setup answer, editable and tested. *Save and apply* re-wires the apps. Under *Account* you change the password, for every app at once. |
 
-<p align="center"><img src="docs/library.png" alt="Dojo's Library page: three numbers, the two things that need you, and the Fixed by itself list" width="860"></p>
+<p align="center"><img src="docs/library.png" alt="Dojo's Library page: three numbers, the things that need you, and the list of what ninjarr did" width="860"></p>
 
-**Every title has a story.** Tap a film or series anywhere in Dojo and see what happened to it across all the apps, in order: who asked for it, which release was picked, when it arrived, who reported a problem, what was replaced, and who watched it.
+**Every title has a story.** Tap a film or series anywhere in Dojo, or press *Find a title* (the magnifier, or `/` on a keyboard) and type any name it goes by. You see what happened to it across all the apps, in order: who asked for it, which release was picked, when it arrived, who reported a problem, what was replaced, and who watched it. Every such page has its own address, so you can bookmark it.
 
 <p align="center">
 <img src="docs/title.png" alt="A title's story: requested, release picked, in the library, a report, replaced, and watched to the end" width="620">
@@ -115,7 +115,7 @@ Some copies on usenet are damaged: they skip, stop early or jump to the end. nin
 - **While someone plays,** ninjarr reads AIOStreams' log every 5 minutes. A file that broke there is then read **whole**, through Emby's own player, one file at a time and only while nobody watches. Only damage found in that read gets the release replaced (at most 10 a day); a file that plays through stays. A file that can't be settled waits on Home with *Replace* and *Keep*. Under Settings → Damaged copies you can have every one wait for you instead.
 - **The people who watch** can report a problem themselves (below).
 
-Dojo → Library lists every one of these in a single *Fixed by itself* list, and *Check whole library* there has every release checked again right away.
+Dojo → Library lists every one of these in a single list, *What ninjarr did*, and *Check whole library* there has every release checked again right away.
 
 Releases with file names in an old encoding (an umlaut shows as `�`) get stuck at "Downloaded - Importing" in Sonarr or Radarr. After 15 minutes ninjarr imports them itself under a cleaned name; Home has *Fix now* to skip the wait.
 
@@ -129,7 +129,7 @@ The host checks the file the same way as above. A damaged copy or a missing lang
 
 ## Access from outside
 
-Give ninjarr a domain in Dojo → Settings → Away from home. Emby and Seerr then get HTTPS addresses with free certificates: `emby.` and `request.<domain>`. AIOStreams gets `stream.<domain>` too, but like Dojo it only answers devices on your home network: its dashboard takes your admin login, and nothing outside needs it.
+Give ninjarr a domain in Dojo → Settings → Away from home. Emby and Seerr then get HTTPS addresses with free certificates: `emby.` and `request.<domain>`, the page for the people who watch `help.<domain>`. AIOStreams can have `stream.<domain>` too, but like Dojo it only answers devices on your home network: its dashboard takes your admin login, and nothing outside needs it.
 
 1. Add **DNS records** for those names, pointing at your home's public IP.
 2. **Forward TCP 80 and 443** on your router to the VM.

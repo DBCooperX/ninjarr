@@ -20,10 +20,31 @@ lang_country() {
 EMBY=http://localhost:8096/emby
 EMBY_AUTH='MediaBrowser Client="ninjarr", Device="bootstrap", DeviceId="ninjarr-bootstrap", Version="2.0"'
 
-emby_token() { # signs in as the admin, prints an access token
+emby_sign_in() { # emby_sign_in [PASSWORD] — as the admin; prints Emby's answer
   http POST "$EMBY/Users/AuthenticateByName" \
-    "$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{Username: $u, Pw: $p}')" \
-    -H "X-Emby-Authorization: $EMBY_AUTH" | jq -r '.AccessToken // empty'
+    "$(jq -nc --arg u "$ADMIN_USER" --arg p "${1:-$ADMIN_PASSWORD}" '{Username: $u, Pw: $p}')" \
+    -H "X-Emby-Authorization: $EMBY_AUTH"
+}
+emby_token() { emby_sign_in | jq -r '.AccessToken // empty'; } # an access token of the admin
+
+# The login was changed in ninjarr: Emby takes a new password only from someone who signs in with the
+# present one. Prints a token of the new login; fails when there was no change or Emby refused it.
+emby_new_password() {
+  local old res tok uid
+  old=$(login_before) || return 1
+  res=$(emby_sign_in "$old") || return 1
+  tok=$(jq -r '.AccessToken // empty' <<<"$res"); uid=$(jq -r '.User.Id // empty' <<<"$res")
+  [[ -n "$tok" && -n "$uid" ]] || return 1
+  # as Emby's own pages send it, then as a plain form; signing in shows whether it took
+  http POST "$EMBY/Users/$uid/Password" "$(jq -nc --arg o "$old" --arg n "$ADMIN_PASSWORD" '{CurrentPw: $o, NewPw: $n}')" \
+    -H "X-Emby-Token: $tok" >/dev/null || true
+  res=$(emby_token) || res=""
+  if [[ -z "$res" ]]; then
+    http POST "$EMBY/Users/$uid/Password" "" -H "X-Emby-Token: $tok" \
+      --data-urlencode "CurrentPw=$old" --data-urlencode "NewPw=$ADMIN_PASSWORD" >/dev/null || true
+    res=$(emby_token) || res=""
+  fi
+  [[ -n "$res" ]] && printf '%s' "$res"
 }
 
 wire_emby() {
@@ -42,8 +63,12 @@ wire_emby() {
     else warn "Emby: first-run setup failed — see log"; return 1; fi
   fi
 
-  tok=$(emby_token)
-  [[ -n "$tok" ]] || { warn "Emby: could not sign in as $ADMIN_USER — was Emby set up with another password?"; return 1; }
+  tok=$(emby_token) || tok=""
+  if [[ -z "$tok" ]]; then
+    tok=$(emby_new_password) || tok=""
+    [[ -z "$tok" ]] || ok "Emby: new password for $ADMIN_USER"
+  fi
+  [[ -n "$tok" ]] || { login_behind Emby; warn "Emby: could not sign in as $ADMIN_USER — was Emby set up with another password?"; return 1; }
 
   # an API key for Sonarr/Radarr's "update library" connection and for Seerr
   local key
@@ -221,6 +246,7 @@ wire_bazarr() {
       >/dev/null; then
     ok "Bazarr: connected to Sonarr and Radarr, login $ADMIN_USER"
   else
+    login_behind Bazarr
     warn "Bazarr: connecting to Sonarr/Radarr failed — see log"
   fi
   bazarr_providers
@@ -282,6 +308,21 @@ dispatcharr_load() {
 
 # An API key for Dojo, which shows Dispatcharr's live streams on Home and under Watching. The user's
 # existing key is reused (a new one would break whatever else uses it); one is made only if none.
+dispatcharr_token() { # dispatcharr_token PASSWORD — signs in as the admin, prints an access token
+  http POST "$DISPATCHARR/accounts/token/" \
+    "$(jq -nc --arg u "$ADMIN_USER" --arg p "$1" '{username: $u, password: $p}')" | jq -r '.access // empty'
+}
+
+# The login was changed in ninjarr: sign in with the one before and set the new one (sets dtok)
+dispatcharr_new_password() {
+  local old
+  old=$(login_before) || return 1
+  dtok=$(dispatcharr_token "$old") || dtok=""
+  [[ -n "$dtok" ]] || return 1
+  dapi PATCH /accounts/users/me/ "$(jq -nc --arg p "$ADMIN_PASSWORD" '{password: $p}')" >/dev/null || { dtok=""; return 1; }
+  ok "Dispatcharr: new password for $ADMIN_USER"
+}
+
 dispatcharr_api_key() {
   local dkey
   dkey=$(dapi GET /accounts/api-keys/ | jq -r '.key // empty') || dkey=""
@@ -302,10 +343,10 @@ wire_dispatcharr() {
   # leave its accounts alone and don't sign in at all
   if [[ ( -z "${IPTV_TYPE:-}" || -z "${IPTV_URL:-}" ) && -z "$(dispatcharr_epg_url)" && "$(jq -r .superuser_exists <<<"$st")" == true ]]; then
     info "Dispatcharr: channels and accounts are managed in Dispatcharr"
+    dispatcharr_new_password || true
     # Dojo's API key: with ninjarr's login if Dispatcharr knows it (one attempt, no retries)
     if [[ -z "${DISPATCHARR_API_KEY:-}" ]]; then
-      dtok=$(http POST "$DISPATCHARR/accounts/token/" \
-        "$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{username: $u, password: $p}')" | jq -r '.access // empty') || dtok=""
+      dtok=$(dispatcharr_token "$ADMIN_PASSWORD") || dtok=""
       if [[ -n "$dtok" ]]; then dispatcharr_api_key
       else info "Dispatcharr: it has its own login — connect Dojo once under Settings → Live TV"; fi
     fi
@@ -313,13 +354,13 @@ wire_dispatcharr() {
   fi
   local _
   for _ in 1 2 3 4 5; do   # the sign-in is rate-limited; several runs in a row can hit it
-    dtok=$(http POST "$DISPATCHARR/accounts/token/" \
-      "$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{username: $u, password: $p}')" | jq -r '.access // empty') || true
+    dtok=$(dispatcharr_token "$ADMIN_PASSWORD") || true
     [[ -n "$dtok" ]] && break
     grep -q 'throttled' <(tail -n 3 "$LOG") || break
     sleep 15
   done
-  [[ -n "$dtok" ]] || { warn "Dispatcharr: could not sign in as $ADMIN_USER — was its password changed?"; return 1; }
+  [[ -n "$dtok" ]] || dispatcharr_new_password || true
+  [[ -n "$dtok" ]] || { login_behind Dispatcharr; warn "Dispatcharr: could not sign in as $ADMIN_USER — was its password changed?"; return 1; }
   ok "Dispatcharr: login $ADMIN_USER"
   [[ -n "${DISPATCHARR_API_KEY:-}" ]] || dispatcharr_api_key
 

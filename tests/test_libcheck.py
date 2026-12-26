@@ -14,8 +14,9 @@ def test_library_check_turns_ms_into_seconds_and_keeps_only_known_repairs(tmp_pa
     d = health.library_check()
     assert (d["at"], d["asked"], d["last_check"]) == (1_800_000_000, None, None)
     assert (d["releases"], d["checked"], d["due"], d["parked"]) == (10, 4, 6, 2)
-    assert [(r["name"], r["state"], r["reason"], r["at"], r["error"]) for r in d["repairs"]] == [
-        ("Sample.Show.S01E01", "searched", "degraded", 1_799_500_000, ""), ("Sample.Film", "done", "failed", None, "")]
+    assert [(r["name"], r["release"], r["state"], r["reason"], r["at"], r["error"]) for r in d["repairs"]] == [
+        ("Sample Show S01E01", "Sample.Show.S01E01", "searched", "degraded", 1_799_500_000, ""),
+        ("Sample Film", "Sample.Film", "done", "failed", None, "")]
 
 
 def test_library_check_is_none_until_the_host_wrote_it(tmp_path, monkeypatch):

@@ -13,7 +13,7 @@
 :root {
   --bg: #0c0a09; --panel: #15120f; --raised: #231e1a; --field: #100d0b;
   --border: rgba(255, 238, 222, .085); --border-strong: rgba(255, 238, 222, .16);
-  --text: #f3ede7; --text-2: #dcd3cb; --muted: #9c9188; --faint: #645a51;
+  --text: #f3ede7; --text-2: #dcd3cb; --muted: #9c9188; --faint: #8a7f75;
   --accent: #f0621a; --accent-soft: rgba(240, 98, 26, .15); --accent-text: #ff9a5e;
   --ok: #4ade80; --warn: #fbbf24; --fail: #f87171;
   --display: "Bricolage Grotesque", Inter, -apple-system, sans-serif;
@@ -39,7 +39,7 @@ label.f { display: block; font-size: .85rem; color: var(--muted); margin: 12px 0
 input[type=text], input[type=password], input[type=search], textarea { width: 100%; background: var(--field); border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; color: var(--text); }
 textarea { resize: vertical; min-height: 64px; }
 .btn { border: 1px solid var(--border-strong); background: var(--raised); border-radius: 10px; padding: 10px 18px; cursor: pointer; font-weight: 600; color: var(--text); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #1a0d05; }
 .btn:disabled { opacity: .55; cursor: default; }
 .err { color: var(--fail); font-size: .9rem; min-height: 1.4em; margin: 10px 0 0; }
 .list { display: flex; flex-direction: column; gap: 8px; }
@@ -50,7 +50,7 @@ textarea { resize: vertical; min-height: 64px; }
 .row .s { color: var(--text-2); font-size: .88rem; }
 .row .m { color: var(--muted); font-size: .8rem; margin-top: 2px; }
 .row .grow { flex: 1; min-width: 0; }
-.chip { font-size: .75rem; font-weight: 600; border-radius: 999px; padding: 3px 10px; white-space: nowrap; background: var(--raised); color: var(--muted); }
+.chip { font-size: .8rem; font-weight: 600; border-radius: 999px; padding: 3px 10px; white-space: nowrap; background: var(--raised); color: var(--muted); }
 .chip.ok { background: rgba(74, 222, 128, .12); color: var(--ok); }
 .chip.bad { background: rgba(248, 113, 113, .12); color: var(--fail); }
 .chip.wait { background: rgba(251, 191, 36, .12); color: var(--warn); }
@@ -78,6 +78,7 @@ textarea { resize: vertical; min-height: 64px; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 .spin { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; vertical-align: -3px; margin-right: 8px; }
 @keyframes s { to { transform: rotate(360deg); } }
+.back.inlist { display: block; margin: 0 0 2px; padding: 4px 0; text-align: left; }
 .back { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0; margin-bottom: 12px; }
 .empty { color: var(--muted); padding: 18px; text-align: center; border: 1px dashed var(--border-strong); border-radius: 12px; }
 .small { font-size: .85rem; color: var(--muted); }
@@ -107,7 +108,7 @@ textarea { resize: vertical; min-height: 64px; }
   </section>
 
   <section id="ask" class="hidden">
-    <button class="back" data-go="pick">← Back</button>
+    <button class="back" data-back>← Back</button>
     <div class="card">
       <div class="head" id="askhead"></div>
       <div class="kinds" id="kinds"></div>
@@ -119,7 +120,7 @@ textarea { resize: vertical; min-height: 64px; }
   </section>
 
   <section id="result" class="hidden">
-    <button class="back" data-go="pick">← Back to the list</button>
+    <button class="back" data-back>← Back</button>
     <div class="card" id="res"></div>
   </section>
 </main>
@@ -127,7 +128,7 @@ textarea { resize: vertical; min-height: 64px; }
 "use strict";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const S = { lang: "", item: null, kind: null, poll: null, scope: "episode" };
+const S = { lang: "", item: null, kind: null, poll: null, scope: "episode", in: false };
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-Report": "1" }, body: JSON.stringify(body) };
@@ -144,11 +145,30 @@ function show(id) {
   window.scrollTo(0, 0);
 }
 
+// Every step has its own address, so the phone's Back goes one step back instead of leaving the page:
+// (nothing) the list · series/<id> its episodes · ask/<id> what went wrong · report/<id> what came of it
+function to(at, how = "push") {
+  const n = (history.state && history.state.n) || 0;
+  if (how === "push") history.pushState({ n: n + 1 }, "", at ? `#${at}` : location.pathname);
+  else history.replaceState({ n }, "", at ? `#${at}` : location.pathname);
+  open_(at);
+}
+function open_(at) {
+  const [what, id] = at.split("/"), x = what === "ask" && (ITEMS[id] || (S.item && S.item.id === id && S.item));
+  if (what === "report" && id) return follow(id);
+  if (x) return openItem(x);
+  show("pick"); loadMine();
+  if (what === "series" && id) openSeries(id); else search();
+}
+const back = () => history.state && history.state.n ? history.back() : to("", "replace");
+window.addEventListener("popstate", () => { if (S.in) open_(location.hash.slice(1)); });
+
 function ago(iso) {
   if (!iso) return "";
   const d = new Date(iso), now = new Date(), min = (now - d) / 60000;
   const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (min < 60) return "just now";
+  if (min < 2) return "just now";
+  if (min < 60) return `${Math.floor(min)} minutes ago`;
   if (d.toDateString() === now.toDateString()) return `today at ${t}`;
   const y = new Date(now); y.setDate(now.getDate() - 1);
   if (d.toDateString() === y.toDateString()) return `yesterday at ${t}`;
@@ -180,7 +200,7 @@ async function loadRecent() {
 const STATUS = {
   queued: ["Being checked", "wait"], checking: ["Being checked", "wait"], waiting: ["Waiting for the admin", "wait"],
   replacing: ["Being replaced", "wait"], no_language: ["No copy with the language yet", ""], replaced: ["Replaced", "ok"], manual: ["Admin told", "wait"], dismissed: ["Kept", ""],
-  gone: ["Already replaced", "ok"], limit: ["Too many reports today", ""], limit_replace: ["Replacements used up today", ""], failed: ["Try again", "bad"],
+  gone: ["Already replaced", "ok"], failed: ["Try again", "bad"],
 };
 function chip(r) {
   if (r.status === "done") {
@@ -215,7 +235,10 @@ function openItem(x) {
 
 async function openSeries(id) {
   $("#items").innerHTML = `<div class="empty"><span class="spin"></span>Loading episodes…</div>`;
-  try { const d = await api(`/api/series/${encodeURIComponent(id)}`); renderItems(d.items, "No episodes here."); }
+  try {
+    const d = await api(`/api/series/${encodeURIComponent(id)}`); renderItems(d.items, "No episodes here.");
+    $("#items").insertAdjacentHTML("afterbegin", `<button class="back inlist" data-back>← Other titles</button>`);
+  }
   catch (e) { $("#items").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
@@ -269,8 +292,6 @@ function renderResult(r) {
     manual: ["wait", "The admin will replace it", "The server couldn't replace this on its own, so the admin was told."],
     gone: ["ok", "Already replaced", "This file was replaced in the meantime. Try playing it again."],
     dismissed: ["", "The admin kept this copy", "They checked it and found it's the right one."],
-    limit: ["", "That's a lot of reports today", "Try again tomorrow."],
-    limit_replace: ["", "Today's replacements are used up", "Try again tomorrow, or wait for the admin."],
     no_language: ["", `No copy with ${lang} audio yet`, `Nothing was replaced: there is no copy with ${lang} audio ${r.scope === "season" || r.scope === "series" ? "for this season " : ""}to take its place yet. The server takes one on its own as soon as it shows up.`],
     failed: ["bad", "Replacing didn't work", "The server couldn't reach the app that fetches copies. Try again in a few minutes."],
     waiting: ["wait", "Sent to the admin", "Whether it's the right movie or episode takes a person to tell. The admin was told and replaces it if it's wrong."],
@@ -334,10 +355,10 @@ async function follow(id, tries = 0) {
 document.addEventListener("click", async e => {
   const t = e.target.closest("button");
   if (!t) return;
-  if (t.dataset.go) { show(t.dataset.go); loadMine(); return; }
+  if ("back" in t.dataset) { back(); return; }
   if (t.dataset.item) {
     const x = ITEMS[t.dataset.item];
-    if (x.type === "Series") openSeries(x.id); else openItem(x);
+    to(`${x.type === "Series" ? "series" : "ask"}/${x.id}`);
     return;
   }
   if (t.dataset.kind) {
@@ -346,7 +367,7 @@ document.addEventListener("click", async e => {
     $("#send").disabled = false;
     return;
   }
-  if (t.dataset.report) { follow(t.dataset.report); return; }
+  if (t.dataset.report) { to(`report/${t.dataset.report}`); return; }
   if (t.dataset.scope) {
     S.scope = t.dataset.scope;
     for (const b of document.querySelectorAll("[data-scope]")) b.setAttribute("aria-pressed", String(b === t));
@@ -361,26 +382,27 @@ document.addEventListener("click", async e => {
     return;
   }
   if (t.dataset.again && S.last) {
-    try { const d = await api("/api/report", { item: S.last.item, kind: S.last.kind, note: S.last.note || "" }); follow(d.id); }
+    try { const d = await api("/api/report", { item: S.last.item, kind: S.last.kind, note: S.last.note || "" }); to(`report/${d.id}`, "replace"); }
     catch (err) { $("#rerr").textContent = err.message; }
   }
 });
 
 $("#send").addEventListener("click", async () => {
   $("#send").disabled = true; $("#aerr").textContent = "";
-  try { const d = await api("/api/report", { item: S.item.id, kind: S.kind, note: $("#note").value }); follow(d.id); }
+  try { const d = await api("/api/report", { item: S.item.id, kind: S.kind, note: $("#note").value }); to(`report/${d.id}`, "replace"); }
   catch (e) { $("#aerr").textContent = e.message; $("#send").disabled = false; }
 });
 
 let qt;
+async function search() {
+  const q = $("#q").value.trim();
+  if (q.length < 2) return loadRecent();
+  try { const d = await api(`/api/search?q=${encodeURIComponent(q)}`); renderItems(d.items, "Nothing found."); }
+  catch (e) { $("#items").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
 $("#q").addEventListener("input", () => {
   clearTimeout(qt);
-  const q = $("#q").value.trim();
-  qt = setTimeout(async () => {
-    if (q.length < 2) return loadRecent();
-    try { const d = await api(`/api/search?q=${encodeURIComponent(q)}`); renderItems(d.items, "Nothing found."); }
-    catch (e) { $("#items").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
-  }, 300);
+  qt = setTimeout(() => { if (location.hash) history.replaceState(history.state, "", location.pathname); search(); }, 300);
 });
 
 $("#lf").addEventListener("submit", async e => {
@@ -389,14 +411,14 @@ $("#lf").addEventListener("submit", async e => {
   catch (err) { $("#lerr").textContent = err.message; }
 });
 
-$("#out").addEventListener("click", async () => { await api("/api/logout", {}).catch(() => {}); $("#who").textContent = ""; $("#out").classList.add("hidden"); show("login"); });
+$("#out").addEventListener("click", async () => { await api("/api/logout", {}).catch(() => {}); $("#who").textContent = ""; $("#out").classList.add("hidden"); S.in = false; history.replaceState(null, "", location.pathname); show("login"); });
 
 async function start() {
   const me = await api("/api/me").catch(() => ({}));
   S.lang = me.language || "";
   if (!me.signed_in) { show("login"); return; }
   $("#who").textContent = me.name || ""; $("#out").classList.remove("hidden");
-  show("pick"); loadMine(); loadRecent();
+  S.in = true; open_(location.hash.slice(1));
 }
 start();
 </script>

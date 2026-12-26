@@ -17,11 +17,16 @@ wizard() {
   # ── admin login
   heading "Your login"
   note "one username and password for Emby, Seerr, Sonarr, Radarr, Prowlarr, Bazarr, AIOStreams (and Dispatcharr)"
-  while :; do
-    ask ADMIN_USER_IN "username" "${ADMIN_USER:-admin}"
-    [[ "$ADMIN_USER_IN" =~ ^[A-Za-z0-9._-]+$ ]] && break
-    warn "letters, digits, dot, dash and underscore only"
-  done
+  if [[ -n "${EMBY_API_KEY:-}" ]]; then   # Emby has its admin: the name stays, the password can change
+    ADMIN_USER_IN=$ADMIN_USER
+    info "username: $ADMIN_USER"
+  else
+    while :; do
+      ask ADMIN_USER_IN "username" "${ADMIN_USER:-admin}"
+      [[ "$ADMIN_USER_IN" =~ ^[A-Za-z0-9._-]+$ ]] && break
+      warn "letters, digits, dot, dash and underscore only"
+    done
+  fi
   env_set ADMIN_USER "$ADMIN_USER_IN"
   local pw="${ADMIN_PASSWORD:-}" pw2=""
   while :; do

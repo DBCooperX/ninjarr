@@ -32,7 +32,7 @@ arr_auth() {
     .authenticationMethod = "forms" | .authenticationRequired = "enabled"
     | .username = $u | .password = $p | .passwordConfirmation = $p' <<<"$cur")
   if api PUT "$BASE/config/host/$id" "$payload" >/dev/null; then ok "$APP_NAME: login $ADMIN_USER"
-  else warn "$APP_NAME: could not set the login — see log"; fi
+  else login_behind "$APP_NAME"; warn "$APP_NAME: could not set the login — see log"; fi
 }
 
 # ─────────────────────────────────────────────── library

@@ -42,21 +42,6 @@ def split_year(grp):
     return (m.group(1), int(m.group(2))) if m else (grp or "", None)
 
 
-def find_item(items, grp, emby=()):
-    """The Sonarr series or Radarr movie that GRP (the name Emby files plays under) stands for: by any
-    of its names, or, when Emby shows it under a name the arr doesn't know (a German title for an
-    English show), by the ids of the Emby items EMBY that carry that name."""
-    name, year = split_year(grp)
-    want = norm(name)
-    hits = [x for x in items or [] if want and any(norm(n) == want for n in names(x))]
-    if not hits:
-        known = set().union(*[ids(e) for e in emby or () if any(norm(n) == want for n in names(e))] or [set()])
-        hits = [x for x in items or [] if known & ids(x)]
-    if year:
-        hits = [x for x in hits if not x.get("year") or abs(int(x["year"]) - year) <= 1] or hits
-    return hits[0] if hits else None
-
-
 def belongs(t, keys):
     """Whether a title or file name (a release, a library file, "Show S01E02 · Name") is one of KEYS
     (norm()ed names of the title) followed by anything."""
@@ -68,13 +53,67 @@ def ep_label(season, episode):
     return f"S{int(season):02d}E{int(episode):02d}" if season is not None and episode is not None else ""
 
 
+def ep_span(eps):
+    """["S02E01", "S02E02", "S02E03"] → "S02E01–E03"; episodes of several seasons → "S01–S03"."""
+    eps = sorted({e for e in eps if e})
+    if len(eps) < 2:
+        return "".join(eps)
+    first, last = SXXEYY.match(eps[0]), SXXEYY.match(eps[-1])
+    return f"{eps[0]}–E{last[2]}" if first[1] == last[1] else f"S{first[1]}–S{last[1]}"
+
+
+def fold_packs(ev):
+    """A season pack is one release: what happened to it is one line, not one per episode."""
+    out, open_ = [], {}
+    for e in ev:
+        k = (e["what"], e["sub"])
+        p = open_.get(k)
+        if e["kind"] == "file" and e["sub"] and p and e["t"] - p["t"] < 6 * 3600:
+            p["eps"].append(e["ep"])
+            continue
+        e = {**e, "eps": [e["ep"]]}
+        open_[k] = e
+        out.append(e)
+    return [{**e, "ep": ep_span(e["eps"])} for e in out]
+
+
+def fold_plays(ev):
+    """Plays with nothing else in between become one line: the page lists every play further down.
+    The last one before a report or a find stays on its own: it's what someone ran into."""
+    out, run = [], []
+
+    def close(keep_last):
+        last = run.pop() if keep_last and run else None
+        if len(run) > 1:
+            who = list(dict.fromkeys(e["user"] for e in run))
+            out.append({"t": run[-1]["t"], "since": run[0]["t"], "tone": "good", "ep": ep_span([e["ep"] for e in run]), "kind": "play",
+                        "what": f"{who[0]} watched {len(run)} times" if len(who) == 1 else f"Watched {len(run)} times by {len(who)} people",
+                        "sub": "" if len(who) == 1 else ", ".join(who[:4]) + (f" and {len(who) - 4} more" if len(who) > 4 else "")})
+        else:
+            out.extend(run)
+        run.clear()
+        if last:
+            out.append(last)
+
+    for e in ev:
+        if e["kind"] == "play":
+            run.append(e)
+        else:
+            close(e["kind"] == "trouble")
+            out.append(e)
+    close(False)
+    return out
+
+
 def build_story(grp, kind, arr_history, requests, cut, reports, plays, ts, limit=40):
-    """Events for one title, oldest first, at most LIMIT (the newest): {t, tone, ep, what, sub}.
+    """Events for one title, oldest first: {t, tone, ep, what, sub}. A season pack is one line, and so are
+    plays in a row ("since" is the first of them). Requests, damage, reports and what you did are always
+    there; of the releases picked, imported and removed only the newest LIMIT, "earlier" counts the rest.
     tone: info · good · bad · you (something you did). ts turns an app's date string into seconds."""
     ev = []
     for r in requests or []:
         who = (r.get("requestedBy") or {}).get("displayName") or ""
-        ev.append({"t": ts(r.get("createdAt")), "tone": "info", "ep": "", "what": f"Requested{f' by {who}' if who else ''}", "sub": "in Seerr"})
+        ev.append({"t": ts(r.get("createdAt")), "kind": "asked", "tone": "info", "ep": "", "what": f"Requested{f' by {who}' if who else ''}", "sub": "in Seerr"})
     for h in arr_history or []:
         k = ARR_EVENTS.get(h.get("eventType"))
         if not k:
@@ -89,34 +128,40 @@ def build_story(grp, kind, arr_history, requests, cut, reports, plays, ts, limit
             "failed": ("Download failed", data.get("message") or h.get("sourceTitle", ""), "bad"),
             "deleted": ("File removed", f"{app} · {h.get('sourceTitle', '')}", "info"),
         }[k]
-        ev.append({"t": ts(h.get("date")), "tone": tone, "ep": ep, "what": what, "sub": sub})
-    by_words = {"playback": "playback and a full read", "report": "a viewer's report", "you": "you"}
+        ev.append({"t": ts(h.get("date")), "kind": "file", "tone": tone, "ep": ep, "what": what, "sub": sub})
+    by_words = {"playback": "playback and a full read", "report": "a viewer's report", "you": "you", "aiostreams": "AIOStreams' check"}
     for c in cut or []:
         m = SXXEYY.search(c.get("file") or "")
         ep = ep_label(*m.groups()) if m else ""
         found = by_words.get(c.get("by"), "a check")
         if c.get("state") == "replaced":
-            ev.append({"t": c["at"], "tone": "bad", "ep": ep, "what": "Found damaged and replaced", "sub": f"found by {found} · {c.get('file', '')}"})
+            ev.append({"t": c["at"], "kind": "trouble", "tone": "bad", "ep": ep, "what": "Found damaged and replaced", "sub": f"found by {found} · {c.get('file', '')}"})
+        elif c.get("state") == "looking":
+            ev.append({"t": c["at"], "kind": "trouble", "tone": "bad", "ep": ep, "what": "Found damaged, another copy is being looked for", "sub": f"found by {found} · {c.get('file', '')}"})
         else:
-            ev.append({"t": c["at"], "tone": "bad", "ep": ep, "what": "Found damaged", "sub": f"found by {found}; pick another release in {'Radarr' if c.get('app') == 'radarr' else 'Sonarr'}"})
+            ev.append({"t": c["at"], "kind": "trouble", "tone": "bad", "ep": ep, "what": "Found damaged", "sub": f"found by {found}; pick another release in {'Radarr' if c.get('app') == 'radarr' else 'Sonarr'}"})
     for r in reports or []:
         m = SXXEYY.search(r.get("title") or "")
         ep = ep_label(*m.groups()) if m else ""
         note = f" · “{r['note']}”" if r.get("note") else ""
-        ev.append({"t": r["at"], "tone": "bad", "ep": ep, "what": f"{r.get('name', '?')} reported: {KIND_WORDS.get(r.get('kind'), 'a problem')}", "sub": note.lstrip(" ·")})
+        ev.append({"t": r["at"], "kind": "trouble", "tone": "bad", "ep": ep, "what": f"{r.get('name', '?')} reported: {KIND_WORDS.get(r.get('kind'), 'a problem')}", "sub": note.lstrip(" ·")})
         if r.get("status") == "replaced":
-            ev.append({"t": r.get("replaced_at") or r["at"] + 1, "tone": "you" if r.get("by_admin") else "info", "ep": ep,
+            ev.append({"t": r.get("replaced_at") or r["at"] + 1, "kind": "answer", "tone": "you" if r.get("by_admin") else "info", "ep": ep,
                        "what": "You pressed Replace" if r.get("by_admin") else "Replaced after the report", "sub": "blocklisted, another release fetched"})
         elif r.get("status") == "dismissed":
-            ev.append({"t": r["at"] + 1, "tone": "you", "ep": ep, "what": "You kept it", "sub": ""})
+            ev.append({"t": r["at"] + 1, "kind": "answer", "tone": "you", "ep": ep, "what": "You kept it", "sub": ""})
     for p in plays or []:
         ep = ep_label(p.get("season"), p.get("episode")) if p.get("kind") == "episode" else ""
         mins = max(1, round((p.get("watched") or 0) / 60))
         done = p.get("runtime") and p.get("position") and p["position"] >= 0.9 * p["runtime"]
         where = p.get("device") or p.get("client") or ""
-        ev.append({"t": p["started"], "tone": "good" if done else "info", "ep": ep,
+        ev.append({"t": p["started"], "kind": "play", "user": p.get("user", "?"), "tone": "good" if done else "info", "ep": ep,
                    "what": f"{p.get('user', '?')} watched it to the end" if done else f"{p.get('user', '?')} watched {mins} min",
                    "sub": where})
     ev = [e for e in ev if e["t"]]
     ev.sort(key=lambda e: e["t"])
-    return {"events": ev[-limit:], "earlier": max(0, len(ev) - limit)}
+    ev = fold_packs(ev)
+    files = [e for e in ev if e["kind"] == "file"]
+    old = {id(e) for e in files[:max(0, len(files) - limit)]}
+    ev = fold_plays([e for e in ev if id(e) not in old])
+    return {"events": [{k: e[k] for k in ("t", "since", "tone", "ep", "what", "sub") if k in e} for e in ev], "earlier": len(old)}

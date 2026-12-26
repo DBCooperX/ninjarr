@@ -1,4 +1,4 @@
-"""Newer app images than ninjarr runs: used by Dojo (System → "Newer app versions") and by the
+"""Newer app images than ninjarr runs: used by Dojo (Server → App versions) and by the
 nightly version bot (ci/newer_versions.py). Standard library only, so the bot needs nothing else.
 
 The newest tag is one shaped like the one in use (same pattern, bigger numbers), so a stable release

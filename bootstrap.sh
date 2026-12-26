@@ -10,7 +10,7 @@
 #   ./bootstrap.sh update       back up, get the latest ninjarr (git pull), move to its tested versions
 #   ./bootstrap.sh doctor       check the whole chain; the report is safe to paste into a bug report
 #   ./bootstrap.sh debug "T" [H]  everything every app logged about title T in the last H hours (24),
-#                               keys and addresses blanked: safe to paste
+#                               names, keys and addresses blanked: safe to paste
 #   ./bootstrap.sh backup       ninjarr.env + app data + library into one file (also runs nightly)
 #   ./bootstrap.sh restore F    rebuild from backup file F — on a fresh VM or over this install
 #                               (F.gpg, a copy from Google Drive, asks for its passphrase)
@@ -24,7 +24,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="2.7.8"
+NINJARR_VERSION="2.8.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -78,6 +78,7 @@ load_or_ask() { # load_or_ask [force]
   env_load && had=1
   if (( had )) && [[ "${1:-}" != force ]] && [[ -n "${USENET_PROVIDERS:-}" ]]; then
     step "Reading ninjarr.env"
+    [[ "${ADMIN_PASSWORD:-}" != change-me-please ]] || die "ninjarr.env still has the sample password: put your own in ADMIN_PASSWORD (12+ characters)"
     ok "found — nothing to ask"
     return 0
   fi
@@ -128,6 +129,7 @@ wire_all() {
   fi
   arr_discord || true
   dojo_live_hooks || true
+  login_settle
 }
 
 # The library mount has to be visible inside Sonarr/Radarr/Emby, or every import fails
@@ -159,7 +161,7 @@ summary() {
     read -r name port sub <<<"$line"
     local remote=""
     [[ -n "${DOMAIN:-}" && "$sub" != - ]] && remote="https://$sub.$DOMAIN"
-    [[ -n "$remote" && "$sub" == dojo ]] && remote+=" $DD(home network only)"
+    [[ -n "$remote" && ( "$sub" == dojo || "$sub" == stream ) ]] && remote+=" $DD(home network only)"
     printf '   %s%-12s%s %-34s %s%s%s\n' "$W" "$name" "$X" "http://$ip:$port" "$D" "$remote" "$X"
   done
   rule
@@ -185,7 +187,9 @@ summary() {
     printf '     %s(watching Live TV in Emby needs Emby Premiere)%s\n' "$DD" "$X"
   fi
   if [[ -n "${DOMAIN:-}" ]]; then
-    local names="emby / request / stream"; [[ "${DOJO_HTTPS:-no}" == yes ]] && names+=" / dojo"
+    local names="emby / request"
+    [[ "${REPORTS:-no}" == yes ]] && names+=" / help"
+    [[ "${DOJO_HTTPS:-no}" == yes ]] && names+=" / dojo"
     printf '   %s•%s DNS: %s .%s → your public IP, ports 80+443 forwarded here;\n' "$DR" "$X" "$names" "$DOMAIN"
     printf '     %sat home, rewrite the same names to %s%s\n' "$DD" "$(host_ip)" "$X"
     local extra; extra=$(jq -r '[.[]? | objects | .host // empty] | join(", ")' <<<"${PROXY_SITES:-[]}" 2>/dev/null) || extra=""

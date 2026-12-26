@@ -30,12 +30,13 @@ import history
 import push
 from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
                     backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
-                    check, host_status, key_for, list_backups, no_answer, parallel, player_key, quality_dismissed,
+                    check, host_status, key_for, list_backups, login_behind, no_answer, parallel, player_key, quality_dismissed,
                     set_quality_dismissed, setup_mode, silent_apps)
-from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports, viewer_reports
-from stack import _core, compute_stack, is_play, src_link, ts
+from health import cutcheck_entries, health_checks, library_check, namefix_entries, release_title, shared_health, stuck_imports, viewer_reports
+from stack import _core, arr_link, compute_stack, is_play, src_link, ts
 import story
 import sysstats
+import titles
 import upstream
 from flask import Flask, Response, abort, jsonify, request, send_file, session
 from flask.sessions import SecureCookieSessionInterface
@@ -464,9 +465,9 @@ def iptv_test(kind, url, user, password):
         return False, "can't reach the provider", {}
 
 
-def domain_test(domain, dojo=False):
+def domain_test(domain, dojo=False, reports=False):
     out, ok = [], True
-    for sub in ("emby", "request", "stream") + (("dojo",) if dojo else ()):
+    for sub in ("emby", "request") + (("help",) if reports else ()) + (("dojo",) if dojo else ()):
         host = f"{sub}.{domain}"
         try:
             ips = sorted({a[4][0] for a in socket.getaddrinfo(host, 443)})
@@ -569,7 +570,7 @@ def api_test(kind):
         ok, msg = site_test(b.get("host", ""), b.get("target", ""))
         return jsonify(ok=ok, message=msg)
     if kind == "domain":
-        ok, msg = domain_test(b.get("domain", "").strip(), bool(b.get("dojo_https")))
+        ok, msg = domain_test(b.get("domain", "").strip(), bool(b.get("dojo_https")), bool(b.get("reports")))
         return jsonify(ok=ok, message=msg)
     abort(404)
 
@@ -636,6 +637,7 @@ def settings_view(env):
                   for x in proxy_sites(env)],
         "reports": env.get("REPORTS", "no") == "yes",
         "auto_replace": env.get("AUTO_REPLACE", "yes") != "no",
+        "login_behind": login_behind(),
     }
 
 
@@ -650,6 +652,40 @@ def proxy_sites(env):
 @app.get("/api/settings")
 def api_settings():
     return jsonify(settings_view(env_read()))
+
+
+def new_password(pw):
+    """The rules for ninjarr's password: Emby's and Seerr's logins face the internet with it, and it's
+    stored in single quotes (ninjarr.env) and in a comma list (AIOStreams)."""
+    if len(pw) < 12 or re.search(r"[,'\n]", pw) or pw != pw.strip():
+        raise ValueError("password: 12+ characters, no comma or apostrophe, no space at either end")
+    return pw
+
+
+@app.post("/api/password")
+def api_password():
+    """Changes the one login: Dojo takes it at once, the host sets it in every app (lib/core.sh, login_before)."""
+    b = request.get_json(silent=True) or {}
+    env = env_read()
+    if setup_mode(env):
+        return jsonify(ok=False), 404
+    if running_job():
+        return jsonify(ok=False, message="A job is still running. Try again when it's done."), 409
+    if not same(b.get("current", ""), env.get("ADMIN_PASSWORD", "\0")):
+        time.sleep(1)
+        return jsonify(ok=False, message="The current password isn't right."), 400
+    try:
+        pw = new_password(str(b.get("new", "")))
+    except ValueError as e:
+        return jsonify(ok=False, message=f"The new {e}."), 400
+    if same(pw, env.get("ADMIN_PASSWORD", "")):
+        return jsonify(ok=False, message="That's already your password."), 400
+    env_write({"ADMIN_PASSWORD": pw})
+    sign_in(env_read())       # this device stays signed in; every other one signs in with the new password
+    try:
+        return jsonify(ok=True, id=queue_job("apply"))
+    except RuntimeError:
+        return jsonify(ok=False, message="Dojo has the new password. Another job started just now, so the apps get it when you press Re-apply under Server → Tools."), 409
 
 
 def build_updates(b, env):
@@ -769,9 +805,7 @@ def build_updates(b, env):
         pw = b.get("admin_password") or ""
         if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
             raise ValueError("username: letters, digits, dot, dash and underscore only")
-        if len(pw) < 12 or "," in pw or pw != pw.strip():     # Emby's and Seerr's logins face the internet with it
-            raise ValueError("password: 12+ characters, no comma, no space at either end")
-        u["ADMIN_USER"], u["ADMIN_PASSWORD"] = user, pw
+        u["ADMIN_USER"], u["ADMIN_PASSWORD"] = user, new_password(pw)
     tz = (b.get("tz") or "").strip()
     if tz:
         if not re.fullmatch(r"^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+){0,2}", tz):
@@ -1715,57 +1749,87 @@ def api_watching_person():
     return jsonify(ok=True, **p)
 
 
-@app.get("/api/watching/title")
-def api_watching_title():
-    t = history.title(request.args.get("grp") or "", request.args.get("via") or None)
-    if t is None:
-        return jsonify(ok=False, message="No watch history.")
-    return jsonify(ok=True, **t)
-
-
 ART = Path("/dojo-data/art")
 
 
-@app.get("/api/story")
-def api_story():
-    """A title's page: its story across Seerr, Sonarr or Radarr, ninjarr's checks, viewer reports and plays."""
-    grp, via = (request.args.get("grp") or "").strip()[:200], request.args.get("via") or None
-    if not grp or via == "livetv":
-        return jsonify(ok=True, events=[], earlier=0)
-    env = env_read()
-    return jsonify(ok=True, **cached(f"story-{grp}", 60, lambda: collect_story(env, grp, via)))
+def title_index(env):
+    """Every series in Sonarr and movie in Radarr, short (dojo/titles.py)."""
+    def read():
+        got = parallel({"series": lambda: get_json("sonarr", "/api/v3/series", env, []),
+                        "movies": lambda: get_json("radarr", "/api/v3/movie", env, [])})
+        return titles.index(got["series"], got["movies"])
+    return cached("titles", 120, read)
 
 
-def collect_story(env, grp, via):
-    plays = history.rows(grp=grp, via=via) or []
-    movie = story.split_year(grp)[1] is not None or any(p.get("kind") == "movie" for p in plays)
-    kind = "movie" if movie else "episode"
-    item, hist = None, []
-    # Emby may name it in another language than Sonarr/Radarr do: its items under this name give the ids to match by
-    name = story.split_year(grp)[0]
-    emby = (get_json("emby", "/emby/Items?" + urlencode({"Recursive": "true", "IncludeItemTypes": "Movie" if movie else "Series",
-                                                           "SearchTerm": name, "Fields": "ProviderIds,OriginalTitle", "Limit": 20}),
-                     env, {}) or {}).get("Items") or []
-    emby = [e for e in emby if story.norm(e.get("Name")) == story.norm(name)]
-    if movie:
-        item = story.find_item(get_json("radarr", "/api/v3/movie", env, []), grp, emby)
-        if item:
-            hist = get_json("radarr", f"/api/v3/history/movie?movieId={item['id']}", env, []) or []
+@app.get("/api/find")
+def api_find():
+    """The "Find a title" search: everything Sonarr and Radarr know, and everything ever watched."""
+    q = (request.args.get("q") or "").strip()[:100]
+    return jsonify(ok=True, titles=titles.search(q, title_index(env_read()), history.groups()) if q else [])
+
+
+@app.get("/api/title")
+def api_title():
+    """A title's page, by whatever name something calls it: who watched it, and its story across Seerr,
+    Sonarr or Radarr, ninjarr's checks and the viewers' reports."""
+    name, live = (request.args.get("name") or "").strip()[:300], request.args.get("via") == "livetv"
+    if not name:
+        return jsonify(ok=False, message="No title."), 400
+    if live:
+        out = {"grp": name, "kind": "channel", "known": True, "links": [], "events": [], "earlier": 0}
     else:
-        item = story.find_item(get_json("sonarr", "/api/v3/series", env, []), grp, emby)
-        if item:
-            hist = get_json("sonarr", f"/api/v3/history/series?seriesId={item['id']}&includeEpisode=true", env, []) or []
+        env = env_read()
+        out = cached(f"title-{name}", 60, lambda: collect_title(env, name))
+    watched = history.title(out["grp"], "livetv" if live else "usenet")
+    return jsonify(ok=True, **out, watched=watched if watched and watched["totals"]["plays"] else None)
+
+
+def collect_title(env, name):
+    groups, idx = history.groups(), title_index(env)
+    rec = titles.find(name, idx)
+    own = next((g for g in groups if g["grp"] == name and g["via"] != "livetv"), None)
+    movie = rec["app"] == "radarr" if rec else own["kind"] == "movie" if own else story.split_year(name)[1] is not None
+    # Emby may show it in another language than Sonarr and Radarr do: the ids say it's the same one
+    def in_emby(**by):
+        items = (get_json("emby", "/emby/Items?" + urlencode({"Recursive": "true", "IncludeItemTypes": "Movie" if movie else "Series",
+                                                               "Fields": "ProviderIds,OriginalTitle", "Limit": 20, **by}), env, {}) or {}).get("Items") or []
+        return [e for e in items if (story.ids(e) & rec["ids"] if rec else story.norm(e.get("Name")) == story.norm(story.split_year(name)[0]))]
+    if rec:
+        main = next((i for i in rec["ids"] if i.startswith("tmdb:" if movie else "tvdb:")), "")
+        emby = (in_emby(AnyProviderIdEquals=main.replace(":", ".")) if main else []) or in_emby(SearchTerm=rec["title"])
+    else:
+        emby = in_emby(SearchTerm=story.split_year(name)[0])
+        known = set().union(*map(story.ids, emby)) if emby else set()
+        rec = next((r for r in idx if (r["app"] == "radarr") == movie and r["ids"] & known), None)
+    keys = {story.norm(story.split_year(name)[0])} | (rec["norms"] if rec else set()) | {story.norm(n) for e in emby for n in story.names(e)}
+    keys -= {""}
+    seen = own or titles.watched_as(keys, movie, groups, rec["year"] if rec else story.split_year(name)[1])
+    grp = seen["grp"] if seen else titles.filed_as(rec) if rec else release_title(name)
+    kind = "movie" if movie else "episode"
+    hist = []
+    if rec and movie:
+        hist = get_json("radarr", f"/api/v3/history/movie?movieId={rec['id']}", env, []) or []
+    elif rec:
+        hist = get_json("sonarr", f"/api/v3/history/series?seriesId={rec['id']}&includeEpisode=true", env, []) or []
     reqs = []
-    if item:
+    if rec:
         for r in (get_json("seerr", "/api/v1/request?take=100&skip=0&sort=added", env, {}) or {}).get("results", []):
             m = r.get("media") or {}
-            if (item.get("tmdbId") and m.get("tmdbId") == item.get("tmdbId")) or (item.get("tvdbId") and m.get("tvdbId") == item.get("tvdbId")):
+            if {f"tmdb:{m.get('tmdbId')}", f"tvdb:{m.get('tvdbId')}"} & rec["ids"] and (r.get("type") == "movie") == movie:
                 reqs.append(r)
     # checks and reports name it by the release (often German), the library file (Sonarr's name) or Emby's title
-    keys = {story.norm(n) for n in [name] + story.names(item or {}) + [n for e in emby for n in story.names(e)]} - {""}
     cut = [c for c in cutcheck_entries(365) if story.belongs(c["title"], keys) or story.belongs(c["file"], keys)]
+    cut += [{"at": r["at"] or 0, "app": rec["app"] if rec else "", "by": "aiostreams", "file": r["release"],
+             "state": {"done": "replaced", "failed": "manual"}.get(r["state"], "looking")}
+            for r in (library_check() or {}).get("repairs", []) if story.belongs(r["name"], keys)]
     reps = [r for r in viewer_reports(365) if story.belongs(r["title"], keys) or story.belongs(r["file"], keys)]
-    return story.build_story(grp, kind, hist, reqs, cut, reps, plays, ts)
+    art, server = (emby[0].get("Id"), emby[0].get("ServerId")) if emby else (seen["art"], seen["server"]) if seen else (None, None)
+    links = [arr_link(rec["app"], rec["slug"])] if rec and rec["slug"] else []
+    if art:
+        links.append(src_link("emby", f"/web/index.html#!/item?id={art}&serverId={server or ''}"))
+    return {"grp": grp, "kind": kind, "art": art, "links": links, "known": bool(rec or emby or seen), "have": rec["have"] if rec else None,
+            "no_answer": silent_apps(),
+            **story.build_story(grp, kind, hist, reqs, cut, reps, history.rows(grp=grp, via="usenet") or [], ts)}
 
 
 @app.get("/api/art/<item_id>")
@@ -2303,7 +2367,7 @@ def watch_for_push():
                 if fresh and _notifier[0].wanted("broken"):
                     o = fresh[-1]
                     notify("broken", f"{sysstats.nice(o['app'])} ran out of memory",
-                           "It was cut off at its memory ceiling and everything else kept running. Home → Memory has the details.", "/#home", tag="oom")
+                           "It was cut off at its memory ceiling and everything else kept running. Dojo → Server shows which app uses how much.", "/#server", tag="oom")
                 if ooms and (seen_at is None or ooms[-1]["at"] > seen_at):
                     PUSH.mark("oom", ooms[-1]["at"])     # first look only remembers; later ones announce
                 elif seen_at is None:

@@ -58,7 +58,7 @@ def test_steady_growth_is_found():
 def checks_on(tmp_path, monkeypatch, live, rows):
     monkeypatch.setattr(sysstats, "live", lambda: live)
     system_rows(tmp_path / "system.tsv", rows)
-    return sysstats.checks(tmp_path, {}, lambda g, label, status, detail="", fix=None: {"label": label, "status": status})
+    return sysstats.checks(tmp_path, {}, lambda g, label, status, detail="", fix=None, todo=None: {"label": label, "status": status})
 
 
 def test_a_healthy_server_adds_no_rows(tmp_path, monkeypatch):

@@ -12,7 +12,7 @@ import requests
 import history
 import sysstats
 from common import (APPS, DATA, SERVICES, STATE, T, backup_path, cached, call, check, drive_state, env_read, get_json,
-                    host_status, player_key, quality_dismissed, list_backups, parallel, uptime)
+                    host_status, login_behind, player_key, quality_dismissed, list_backups, parallel, uptime)
 
 
 def release_title(t):
@@ -97,7 +97,8 @@ def namefix_checks():
         return [check("Streaming chain", "Broken file names", "warn",
                       f"{e['title']}: some files have broken names and couldn't be imported for you. "
                       f"In {e['app'].capitalize()}, use Manual Import on that download, or remove it from the queue with \"Blocklist release\" ticked.",
-                      {"open": port, "path": "/activity/queue", "label": f"Open {e['app'].capitalize()}"})]
+                      {"open": port, "path": "/activity/queue", "label": f"Open {e['app'].capitalize()}"},
+                      todo=f"Part of {e['title']} couldn't be imported")]
     fixed = [e for e in es if e["state"] == "fixed"]
     if fixed:
         n = len(fixed)
@@ -124,7 +125,7 @@ def cutcheck_entries(days=7):
 
 
 REPORT_KINDS = ("stops", "language", "wrong")
-REPORT_STATUS = ("checking", "done", "waiting", "replaced", "manual", "dismissed", "gone", "limit", "limit_replace", "failed", "replacing", "no_language")
+REPORT_STATUS = ("checking", "done", "waiting", "replaced", "manual", "dismissed", "gone", "failed", "replacing", "no_language")
 REPORT_VERDICTS = ("damaged", "fine", "language_missing", "language_none", "language_ok", "ask_admin", "unknown")
 
 
@@ -175,7 +176,8 @@ def library_check():
     for r in d.get("repairs") or []:
         if not isinstance(r, dict) or r.get("state") not in ("pending", "blocklisted", "searched", "done", "failed"):
             continue
-        repairs.append({"name": str(r.get("name") or "")[:300], "state": r["state"],
+        name = str(r.get("name") or "")[:300]
+        repairs.append({"name": release_title(name), "release": name, "state": r["state"],
                         "reason": "failed" if r.get("reason") == "failed" else "degraded",
                         "at": sec(r.get("at")), "error": str(r.get("error") or "")[:300]})
     out["repairs"] = repairs
@@ -231,9 +233,10 @@ def memory_check(hs):
         more = f" ({len(oom)} times this week)" if len(oom) > 1 else ""
         return check("Server", "Memory", "warn", f"{name} {what} on {datetime.fromtimestamp(last['at']).strftime('%a %d %b, %H:%M')}{more} "
                      f"and was cut off there; the rest of the VM kept running. If it keeps happening, raise it with "
-                     f"{last['app'].upper()}_MEM in ninjarr.env.")
+                     f"{last['app'].upper()}_MEM in ninjarr.env.", todo=f"{name} ran out of memory")
     if m["available_mb"] < 0.1 * m["total_mb"]:
-        return check("Server", "Memory", "warn", f"almost full: {gb(used)} of {gb(m['total_mb'])} in use · most: {top}")
+        return check("Server", "Memory", "warn", f"almost full: {gb(used)} of {gb(m['total_mb'])} in use · most: {top}",
+                     todo="The server's memory is almost full")
     return check("Server", "Memory", "ok", f"{gb(used)} of {gb(m['total_mb'])} in use · most: {top}")
 
 
@@ -270,7 +273,8 @@ def quality_cap_check(env):
         return [check("Playback", "Quality limit away from home", "warn",
                       f"Emby converted {c['pct']}% of this week's watch time ({c['capped_h']:g} h) to a lower quality, "
                       "because Emby has a bitrate limit for streams away from home. Raise or clear it in Emby's "
-                      "settings for the server and for each user.", {"open": 8096, "path": "/web/index.html#!/dashboard", "label": "Open Emby"})]
+                      "settings for the server and for each user.", {"open": 8096, "path": "/web/index.html#!/dashboard", "label": "Open Emby"},
+                      todo="Emby lowers the quality away from home")]
     gone = quality_dismissed()
     players = [p for p in c["players"] if player_key(p) not in gone]
     h = round(sum(p["hours"] for p in players), 1)
@@ -313,10 +317,10 @@ def health_checks(env):
         ver = (js or {}).get("version") or (js or {}).get("Version") or ((js or {}).get("data") or {}).get("bazarr_version")
         out.append(check("Apps", name.capitalize(), "ok" if js is not None else "fail",
                          f"version {ver}" if ver else ("" if js is not None else "not answering"),
-                         None if js is not None else restart(name)))
+                         None if js is not None else restart(name), todo=f"{name.capitalize()} isn't answering"))
     out.append(check("Apps", "AIOStreams", "ok" if up["aiostreams"] else "fail",
                      "answers Sonarr and Radarr" if up["aiostreams"] else "not answering",
-                     None if up["aiostreams"] else restart("aiostreams")))
+                     None if up["aiostreams"] else restart("aiostreams"), todo="AIOStreams isn't answering"))
 
     def arr_checks(name):
         """Sonarr's or Radarr's part of the chain: its checks, and what it warns about itself."""
@@ -325,11 +329,13 @@ def health_checks(env):
         fs = get_json(name, "/api/v3/filesystem?path=/mnt/aiostreams/usenet/completed/&allowFoldersWithoutTrailingSlashes=true", env)
         mounted = isinstance(fs, dict) and "directories" in fs
         out.append(check("Streaming chain", f"{label} sees the AIOStreams library", "ok" if mounted else "fail",
-                         "" if mounted else "new downloads can't reach the library until it's back", None if mounted else restart("aiostreams")))
+                         "" if mounted else "new downloads can't reach the library until it's back", None if mounted else restart("aiostreams"),
+                         todo=f"{label} can't see the AIOStreams library"))
         clients = get_json(name, "/api/v3/downloadclient", env, []) or []
         client = next((c for c in clients if c.get("name") == "AIOStreams"), None)
         if not client:
-            out.append(check("Streaming chain", f"{label} → AIOStreams", "fail", f"{label} isn't set up to download through AIOStreams", rewire))
+            out.append(check("Streaming chain", f"{label} → AIOStreams", "fail", f"{label} isn't set up to download through AIOStreams", rewire,
+                             todo=f"{label} can't download through AIOStreams"))
         else:
             try:
                 r = call(name, "/api/v3/downloadclient/test", env, "POST", json=client, timeout=20)
@@ -337,11 +343,13 @@ def health_checks(env):
             except requests.RequestException:
                 good = False
             out.append(check("Streaming chain", f"{label} → AIOStreams", "ok" if good else "fail",
-                             f"{label} can download through AIOStreams" if good else f"{label} can't reach AIOStreams to download", None if good else restart("aiostreams")))
+                             f"{label} can download through AIOStreams" if good else f"{label} can't reach AIOStreams to download", None if good else restart("aiostreams"),
+                             todo=f"{label} can't download through AIOStreams"))
         roots = get_json(name, "/api/v3/rootfolder", env, []) or []
         good = bool(roots) and all(r.get("accessible") for r in roots)
         out.append(check("Streaming chain", f"{label} library folder", "ok" if good else "fail",
-                         ", ".join(r.get("path", "") for r in roots) if good else "the folder is missing or can't be opened", None if good else rewire))
+                         ", ".join(r.get("path", "") for r in roots) if good else "the folder is missing or can't be opened", None if good else rewire,
+                         todo=f"{label} can't open its library folder"))
         return out, [h.get("message", "") for h in get_json(name, "/api/v3/health", env, []) or []]
 
     app_warnings = {}
@@ -358,33 +366,35 @@ def health_checks(env):
         names = {i["id"]: i.get("name") for i in idx}
         out.append(check("Search", "Indexers", "ok" if idx else "warn",
                          f"{len(idx)} in Prowlarr" if idx else "None yet, so nothing can be searched.",
-                         None if idx else {"go": "settings/indexers", "label": "Add an indexer"}))
+                         None if idx else {"go": "settings/indexers", "label": "Add an indexer"}, todo="No indexer is set up yet"))
         if not idx:   # Sonarr and Radarr say the same four ways; the line above covers it
             app_warnings = {k: [m for m in v if not m.startswith("No indexers available")] for k, v in app_warnings.items()}
         for s in st:
             if s.get("disabledTill"):
                 out.append(check("Search", f"Indexer {names.get(s.get('indexerId'), '?')}", "warn",
-                                 f"Prowlarr paused it after errors, until {s['disabledTill'][:16].replace('T', ' ')}"))
+                                 f"Prowlarr paused it after errors, until {s['disabledTill'][:16].replace('T', ' ')}",
+                                 todo=f"Indexer {names.get(s.get('indexerId'), '?')} is paused"))
 
     # what Sonarr/Radarr report themselves: one line per app
     for label, msgs in app_warnings.items():
         if msgs:
             out.append(check("Warnings", f"{label} reports", "warn", msgs[0] + (f" (and {len(msgs) - 1} more)" if len(msgs) > 1 else ""),
-                             {"open": {"Sonarr": 8989, "Radarr": 7878}[label], "path": "/system/status", "label": f"Open {label}"}))
+                             {"open": {"Sonarr": 8989, "Radarr": 7878}[label], "path": "/system/status", "label": f"Open {label}"}, todo=f"{label} has a warning"))
 
     if up["emby"]:
         libs = get_json("emby", "/emby/Library/VirtualFolders", env, []) or []
         out.append(check("Playback", "Emby libraries", "ok" if len(libs) >= 2 else "fail",
-                         ", ".join(l.get("Name", "") for l in libs) or "missing", None if len(libs) >= 2 else rewire))
+                         ", ".join(l.get("Name", "") for l in libs) or "missing", None if len(libs) >= 2 else rewire, todo="Emby's libraries are missing"))
     if up["seerr"]:
         pub = get_json("seerr", "/api/v1/settings/public", env, {}) or {}
         good = pub.get("initialized") and pub.get("mediaServerType") == 3
-        out.append(check("Playback", "Seerr signed in through Emby", "ok" if good else "fail", "", None if good else rewire))
+        out.append(check("Playback", "Seerr signed in through Emby", "ok" if good else "fail", "", None if good else rewire,
+                         todo="Nobody can sign in to Seerr with their Emby login"))
     if up["emby"]:
         out += quality_cap_check(env)
     if up["bazarr"]:
         prov = ((get_json("bazarr", "/api/system/settings", env, {}) or {}).get("general") or {}).get("enabled_providers") or []
-        out.append(check("Playback", "Subtitle providers", "ok" if prov else "warn", ", ".join(prov) or "none", None if prov else rewire))
+        out.append(check("Playback", "Subtitle providers", "ok" if prov else "warn", ", ".join(prov) or "none", None if prov else rewire, todo="Bazarr has no subtitle provider"))
 
     if env.get("IPTV") == "yes":
         try:
@@ -392,27 +402,34 @@ def health_checks(env):
             n = m3u.count("#EXTINF")
             out.append(check("Live TV", "Dispatcharr channels", "ok" if n else "warn",
                              f"{n} channel(s) for Emby" if n else "None yet. Pick the channels you want in Dispatcharr.",
-                             None if n else {"open": 9191, "label": "Open Dispatcharr"}))
+                             None if n else {"open": 9191, "label": "Open Dispatcharr"}, todo="No live TV channels are picked yet"))
             tuners = (get_json("emby", "/emby/System/Configuration/livetv", env, {}) or {}).get("TunerHosts") or []
             tuner = any("dispatcharr" in (t.get("Url") or "") for t in tuners)
             out.append(check("Live TV", "Emby's tuner", "ok" if tuner else "fail", "Emby gets its channels from Dispatcharr" if tuner else "Emby isn't set up to get channels from Dispatcharr",
-                             None if tuner else rewire))
+                             None if tuner else rewire, todo="Emby doesn't get its live TV from Dispatcharr"))
             if not env.get("DISPATCHARR_API_KEY"):
                 out.append(check("Live TV", "Live TV in Dojo", "warn",
                                  "Dojo can't see what's playing through Dispatcharr yet.",
-                                 {"go": "settings/livetv", "label": "Connect"}))
+                                 {"go": "settings/livetv", "label": "Connect"}, todo="Dojo can't see live TV yet"))
         except requests.RequestException:
-            out.append(check("Live TV", "Dispatcharr", "fail", "not answering", restart("dispatcharr")))
+            out.append(check("Live TV", "Dispatcharr", "fail", "not answering", restart("dispatcharr"), todo="Dispatcharr isn't answering"))
+
+    behind = login_behind()
+    if behind:
+        who = " and ".join(behind)
+        out.append(check("Apps", "Your password", "warn", f"{who} still {'has' if len(behind) == 1 else 'have'} the one from before. "
+                         "If trying again doesn't help, set the new one there by hand.", {"job": "wire", "label": "Try again"},
+                         todo=f"{who} didn't take your new password"))
 
     hs = host_status()
     out += host_check(hs)
     if hs is None or not hs.get("auto"):
         out.append(check("Server", "Security updates", "warn", "Not automatic yet. Updating ninjarr sets them up.",
-                         {"job": "update", "label": "Update"}))
+                         {"job": "update", "label": "Update"}, todo="Security updates aren't automatic yet"))
     elif hs.get("reboot_required"):
         pk = ", ".join(hs.get("reboot_packages") or [])
         out.append(check("Server", "Security updates", "warn", "A restart finishes a security update" + (f" ({pk})" if pk else "") + ".",
-                         {"job": "reboot", "label": "Restart now"}))
+                         {"job": "reboot", "label": "Restart now"}, todo="The server needs a restart"))
     else:
         out.append(check("Server", "Security updates", "ok", "installed automatically"
                          + (f", last on {datetime.fromtimestamp(hs['last_update']).strftime('%d %b')}" if hs.get("last_update") else "")))
@@ -421,20 +438,23 @@ def health_checks(env):
     if gpu:
         name = {"intel": "Intel", "amd": "AMD"}.get(gpu, gpu)
         if not hs.get("gpu_ready"):
+            # the restart button is on the line about the security update, when there is one
+            need = {"job": "update", "label": "Update"} if not hs.get("reboot_required") else None if hs.get("auto") else {"job": "reboot", "label": "Restart now"}
             out.append(check("Server", "Hardware transcoding", "warn",
                              f"The {name} GPU's driver loads after a restart." if hs.get("reboot_required")
-                             else f"An {name} GPU is here, but without a driver. Updating ninjarr installs it.",
-                             {"job": "reboot", "label": "Restart now"} if hs.get("reboot_required") else {"job": "update", "label": "Update"}))
+                             else f"An {name} GPU is here, but without a driver. Updating ninjarr installs it.", need,
+                             todo=f"Emby can't use the {name} GPU yet"))
         elif not hs.get("emby_gpu"):
             out.append(check("Server", "Hardware transcoding", "warn", f"The {name} GPU is ready, but Emby doesn't have it yet.",
-                             {"job": "apply", "label": "Give it to Emby"}))
+                             {"job": "apply", "label": "Give it to Emby"}, todo=f"Emby can't use the {name} GPU yet"))
         else:
             enc = get_json("emby", "/emby/System/Configuration/encoding", env, {}) if up.get("emby") else {}
             off = (enc or {}).get("HardwareAccelerationMode") == 0
             out.append(check("Server", "Hardware transcoding", "warn" if off else "ok",
                              f"Emby has the {name} GPU, but hardware acceleration is off in its Transcoding settings." if off
                              else f"Emby transcodes on the {name} GPU",
-                             {"open": 8096, "path": "/web/index.html#!/transcoding", "label": "Open Emby"} if off else None))
+                             {"open": 8096, "path": "/web/index.html#!/transcoding", "label": "Open Emby"} if off else None,
+                             todo=f"Emby doesn't use the {name} GPU"))
     out.append(memory_check(hs))
     out += sysstats.checks(STATE, hs, check)
     du = shutil.disk_usage(DATA)
@@ -444,7 +464,8 @@ def health_checks(env):
     out.append(check("Server", "Disk", "ok" if pct < 90 and (full_in is None or full_in > 14) else "warn",
                      f"{pct}% full" + (f" ({gb(conv)} of that is Emby converting what's being watched; it clears by itself)" if conv >= 1024 else "")
                      + f", {du.free // 2**30} GB free" + (f" · {note}" if note else ""),
-                     {"go": "server", "label": "Details"} if full_in is not None and full_in <= 14 else None))
+                     {"go": "server", "label": "Details"} if full_in is not None and full_in <= 14 else None,
+                     todo=f"The disk is {pct}% full" if pct >= 90 else "The disk is filling up"))
     backups = list_backups(env)
     if not backups and backup_path(env) is None:
         # kept in a folder Dojo can't see (BACKUP_DIR elsewhere): the host notes each one it makes
@@ -456,11 +477,12 @@ def health_checks(env):
         if t:
             backups = [{"mtime": t, "when": datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")}]
     if not backups:
-        out.append(check("Server", "Backups", "warn", "none yet", {"job": "backup", "label": "Back up now"}))
+        out.append(check("Server", "Backups", "warn", "none yet", {"job": "backup", "label": "Back up now"}, todo="There's no backup yet"))
     else:
-        age = (time.time() - backups[0]["mtime"]) / 86400
-        out.append(check("Server", "Backups", "ok" if age <= 2 else "warn", f"last one {backups[0]['when']}",
-                         None if age <= 2 else {"job": "backup", "label": "Back up now"}))
+        age, nightly = (time.time() - backups[0]["mtime"]) / 86400, env.get("BACKUP_SCHEDULE") != "off"
+        late = nightly and age > 2
+        out.append(check("Server", "Backups", "warn" if late else "ok", f"last one {backups[0]['when']}" + ("" if nightly else ", the nightly backup is off"),
+                         {"job": "backup", "label": "Back up now"} if late else None, todo=f"No backup for {int(age)} days"))
     dr = drive_state(env)
     if dr is not None:
         good = dr["ok"] is True and dr["last_ok"] and time.time() - dr["last_ok"] <= 2 * 86400
@@ -468,5 +490,6 @@ def health_checks(env):
         detail = (f"last copy {when_ok}, {dr['count']} there" if good
                   else (dr["message"] or "no copy yet") + (f" · last good copy {when_ok}" if when_ok else ""))
         out.append(check("Server", "Google Drive", "ok" if good else "warn", detail,
-                         None if good else {"go": "server", "label": "Backups"}))
+                         None if good else {"go": "server", "label": "Backups"},
+                         todo="The last backup isn't on Google Drive"))
     return out

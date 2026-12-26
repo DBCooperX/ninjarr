@@ -1,7 +1,7 @@
 # The version bot: every night, looks for newer app images than versions.env pins, builds and
 # checks the whole stack with them on a fresh machine (each one tried on its own first, with an
 # automatic rollback like Dojo's "Try it"), and releases the ones that pass as a new patch version.
-# Every ninjarr install then sees it under System → What's new. Nobody has to wait for a person.
+# Every ninjarr install then sees it on Dojo's Server page. Nobody has to wait for a person.
 #
 # A LinuxServer rebuild of the same app version (only "-lsNNN" moved) never makes a release of its
 # own, not even in a run started by hand: it only rides along when another app's real version

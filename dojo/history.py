@@ -267,6 +267,18 @@ def watched_groups(user=None):
     return out
 
 
+def groups():
+    """Every series, movie and channel ever watched, the latest first: {grp, via, kind, last, art, server}."""
+    db = _open()
+    if not db:
+        return []
+    w, a = _where()
+    out = [dict(r) for r in db.execute("SELECT grp, via, kind, MAX(started) AS last, COALESCE(group_id, item_id) AS art, server_id AS server "
+                                       f"FROM plays WHERE {w} GROUP BY grp, via ORDER BY last DESC", a)]
+    db.close()
+    return out
+
+
 def watched_ids(user=None):
     """The Emby ids (episode or movie, and series) of everything watched, for matching requests."""
     db = _open()

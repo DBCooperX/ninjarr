@@ -151,6 +151,27 @@ env_save() {
   mv "$tmp" "$ENV_FILE"
 }
 
+# One login for every app. .state/login holds the password the apps took last time: Emby and Dispatcharr
+# change theirs only for someone who signs in with the present one, so after a change (Dojo → Settings →
+# Account, reconfigure, ninjarr.env) that one is used once more. .state/login-behind names the apps that
+# didn't take the new one; Dojo puts them on the to-do list, and the next run tries again.
+LOGIN_BEHIND=()
+login_before() { # the password from before a change; fails when nothing changed
+  local p
+  p=$(cat "$ROOT/.state/login" 2>/dev/null) || return 1
+  [[ -n "$p" && "$p" != "$ADMIN_PASSWORD" ]] && printf '%s' "$p"
+}
+login_behind() { if login_before >/dev/null; then LOGIN_BEHIND+=("$1"); fi; }
+login_settle() { # after every app was set up
+  rm -f "$ROOT/.state/login-behind"
+  if (( ${#LOGIN_BEHIND[@]} )); then
+    printf '%s\n' "${LOGIN_BEHIND[@]}" >"$ROOT/.state/login-behind"
+    warn "still with the password from before: ${LOGIN_BEHIND[*]}. Run ./bootstrap.sh wire to try again"
+    return 0
+  fi
+  (umask 077; printf '%s' "$ADMIN_PASSWORD" >"$ROOT/.state/login.new") && mv "$ROOT/.state/login.new" "$ROOT/.state/login"
+}
+
 # env_default KEY VALUE — set only if not already set (from the file or the environment)
 env_default() { [[ -n "${!1:-}" ]] && { env_set "$1" "${!1}"; return 0; }; env_set "$1" "$2"; }
 

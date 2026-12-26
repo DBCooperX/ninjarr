@@ -101,6 +101,14 @@ def env_write(updates):
         g.pop("env", None)
 
 
+def login_behind():
+    """The apps that didn't take a changed password yet, noted by the host (lib/core.sh, login_settle)."""
+    try:
+        return (STATE / "login-behind").read_text().split()
+    except OSError:
+        return []
+
+
 def setup_mode(env=None):
     env = env if env is not None else env_read()
     return env.get("USENET_PROVIDERS", "") in ("", "[]")
@@ -189,8 +197,9 @@ def parallel(jobs):
     return {k: f.result() for k, f in futures.items()}
 
 
-def check(group, label, status, detail="", fix=None):
-    return {"group": group, "label": label, "status": status, "detail": detail, "fix": fix}
+def check(group, label, status, detail="", fix=None, todo=None):
+    """One health check. LABEL names what's checked; TODO says what's wrong with it, for the to-do list."""
+    return {"group": group, "label": label, "status": status, "detail": detail, "fix": fix, **({"todo": todo} if todo and status not in ("ok", "note") else {})}
 
 
 # Players whose quality note the admin dismissed (a TV they can't change, a guest's phone…):

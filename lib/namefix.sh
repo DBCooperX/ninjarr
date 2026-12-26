@@ -150,7 +150,7 @@ namefix_app() {
     line=$(awk -v a="$app" -v i="$id" '$1 == a && $2 == i {print; exit}' "$pend" 2>/dev/null || true)
     if [[ -n "$line" ]]; then
       read -r _ _ at count state <<<"$line"
-      # whatever is still missing (an earlier ninjarr linked only the broken names); a rescan
+      # whatever is still missing (another file of the same download, for one); a rescan
       # takes a moment, so whatever is linked now is looked for on the next pass
       all_in=0
       if [[ "$state" == wait ]]; then

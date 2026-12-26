@@ -3,7 +3,9 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const app = $("#app");
-let S = { session: null, page: "home", timers: [], base: [], dirty: false };
+// what's on screen: the page, its address, turn (goes up with every page opened, so a slow answer for one that's
+// gone is dropped), and open (the parts someone opened, kept over live updates)
+let S = { session: null, page: "home", at: "home", turn: 0, timers: [], base: [], dirty: false, open: new Set() };
 
 async function api(path, opts = {}) {
   const o = { headers: { "Content-Type": "application/json", "X-Dojo": "1" }, ...opts };
@@ -81,9 +83,52 @@ function startLive() {
 }
 // a page's timer: every MS while not live, otherwise only as a 5-minute safety net
 function poll(load, ms) {
+  if (!load) return;                                  // the page was left while it loaded
   S.reload = load;
   S.timers.push(setInterval(() => { if (!S.live || Date.now() - (S.updated || 0) > 300000) load(); }, ms));
 }
+
+// ───────────────────────── drawing a page
+// Puts HTML on the page and keeps what someone is in the middle of: opened parts, typed text, where the cursor is
+const sig = x => x.id || x.tagName + JSON.stringify(x.dataset) + (x.getAttribute("href") || "");
+function repaint(el, html) {
+  const f = el.contains(document.activeElement) ? document.activeElement : null, was = f && sig(f);
+  const cursor = f && f.selectionStart != null ? [f.selectionStart, f.selectionEnd] : null;
+  const typed = [...el.querySelectorAll("[data-typed]")].map(x => [x.id, x.value]);
+  const open = [...el.querySelectorAll("details[id][open]")].map(x => x.id);
+  el.innerHTML = html;
+  for (const id of open) { const x = document.getElementById(id); if (x) x.open = true; }
+  for (const [id, v] of typed) { const x = document.getElementById(id); if (x) x.value = v; }
+  const again = was && [...el.querySelectorAll("a, button, input, select, summary, [tabindex]")].find(x => sig(x) === was);
+  if (again) { again.focus({ preventScroll: true }); if (cursor) again.setSelectionRange(...cursor); }
+  if (S.y != null) { window.scrollTo(0, S.y); S.y = null; }      // back to a page: to where it was left
+}
+// Every page the same way: SKELETON first, then what LOAD brings back: { html, bind(el, reload) }. When that fails
+// (or brings back nothing) the page says so, with a button to try again; a later refresh that fails leaves the page
+// as it is, and the "Updated" line at the top says how old it is. Returns the function that reloads it.
+async function draw(skeleton, load) {
+  const el = $("#page"), turn = ++S.turn;
+  let asked = 0, shown = false;
+  const run = async () => {
+    const n = ++asked;
+    let r = null;
+    try { r = await load(); } catch (e) { console.error(e); }
+    if (turn !== S.turn || n !== asked) return;       // moved on, or a newer load is on its way
+    try {
+      if (r) { repaint(el, r.html); if (r.bind) r.bind(el, run); shown = true; stamp(); return; }
+    } catch (e) { console.error(e); shown = false; }
+    if (!shown) {
+      el.innerHTML = couldntLoad;
+      $("[data-again]", el).onclick = () => { el.innerHTML = skeleton; run(); };
+    }
+  };
+  S.timers.forEach(clearInterval); S.timers = []; S.reload = null;
+  S.redraw = () => S.dirty ? null : run();            // after a job; never over unsaved settings
+  el.innerHTML = skeleton;
+  await run();
+  return turn === S.turn ? run : null;
+}
+const couldntLoad = `<div class="empty"><h3>Couldn't load this</h3><p>Dojo or one of the apps didn't answer. Home shows how the apps are doing.</p><button class="btn primary" data-again>Try again</button></div>`;
 
 // ───────────────────────── start
 // the installed app's service worker: browsers allow it on HTTPS only, so on http://<vm>:1337 this skips
@@ -140,49 +185,107 @@ function shell() {
   </nav>
   <div class="content">
     <header class="topbar"><h1 id="ptitle"></h1><span class="fresh" id="fresh"></span>
-      <button class="jobpill" id="jobpill" hidden><span class="dot"></span><span id="jobpilltext">Working</span></button><span id="pact"></span></header>
+      <button class="jobpill" id="jobpill" hidden><span class="dot"></span><span id="jobpilltext">Working</span></button><span id="pact"></span>
+      <button class="findbtn" id="find" title="Find a title (press /)"><svg aria-hidden="true"><use href="#i-find"/></svg><span>Find a title</span></button></header>
     <main id="page"></main>
   </div></div>`;
   app.querySelectorAll(".rail [data-p]").forEach(b => b.onclick = () => go(b.dataset.p));
   $("#logout").onclick = async () => { await api("/api/logout", { method: "POST" }); history.replaceState(null, "", location.pathname); boot(); };
   $("#jobpill").onclick = () => S.lastJob && openJob(S.lastJob);
+  $("#find").onclick = findTitle;
   S.base.push(setInterval(watchJobs, 4000), setInterval(fresh, 5000)); watchJobs(); startLive();
   go(location.hash.slice(1) || "home", "replace");
 }
-// how: "push" (a click), "replace" (first load), "pop" (the browser's back/forward), "stay" (re-render)
-async function go(p, how = "push") {
-  if (p.includes("/")) {
-    const [page, sec] = p.split("/"); p = page;
-    if (page === "watching" && sec === "history") { W.view = "history"; W.page = 1; }
-    else if (page === "watching" && sec === "playback") { W.view = "stats"; setPref("fold.watch.playback", "open"); }
-    else S.openSection = sec;
+// ── addresses: what's after the #. The five pages go by their name. A title, a person and the list of plays have
+// their own, so the browser's Back, a reload and "open in a new tab" work for them too:
+//   title/<name> · channel/<name> (live TV) · person/<name> · plays?user=…&kind=…&q=…&why=…&page=…
+const atTitle = (name, via) => `${via === "livetv" ? "channel" : "title"}/${encodeURIComponent(name)}`;
+const atPerson = name => `person/${encodeURIComponent(name)}`;
+const atPlays = (f = {}) => { const q = new URLSearchParams(Object.entries(f).filter(([, v]) => v)).toString(); return `plays${q ? "?" + q : ""}`; };
+function route(at) {
+  const [path, query = ""] = at.split("?"), [first, ...more] = path.split("/");
+  let rest = more.join("/");
+  try { rest = decodeURIComponent(rest); } catch (_) {}
+  if ((first === "title" || first === "channel") && rest) return { page: "watching", at, name: rest, w: { view: "title", grp: rest, via: first === "channel" ? "livetv" : "" } };
+  if (first === "person" && rest) return { page: "watching", at, name: rest, w: { view: "person", person: rest } };
+  if (first === "plays") {
+    const q = new URLSearchParams(query), get = k => q.get(k) || "";
+    return { page: "watching", at, name: "All plays", w: { view: "history", q: get("q"), kind: get("kind"), user: get("user"), why: get("why"), page: +get("page") || 1 } };
   }
-  const asked = p;
-  if (!PAGES.some(([id]) => id === p)) p = "home";
-  if (p !== asked && how !== "push") how = "replace";       // an unknown address: show the current one
-  if (S.dirty && S.page === "settings" && p !== "settings") {
+  const [page, name] = PAGES.find(([id]) => id === first) || PAGES[0];
+  return { page, at: page, name, section: rest, w: { view: "stats" } };
+}
+// how: "push" (a click), "replace" (first load), "pop" (the browser's back/forward)
+async function go(at, how = "push") {
+  const r = route(at);
+  if (S.dirty && S.page === "settings" && r.page !== "settings") {
     if (!(await ask({ title: "Leave without saving?", body: "Your changes in Settings aren't saved yet.", ok: "Leave" }))) {
       if (how === "pop") history.pushState(null, "", "#settings");
       return;
     }
     S.dirty = false;
   }
-  if (how === "push" && location.hash !== "#" + p) history.pushState(null, "", "#" + p);
-  if (how === "replace") history.replaceState(null, "", "#" + p);
-  const name = PAGES.find(([id]) => id === p)[1];
-  const same = S.page === p && how === "stay";
-  S.page = p;
-  document.title = `${name} · Dojo`;
-  $("#ptitle").textContent = name;
-  app.querySelectorAll(".rail [data-p]").forEach(b => b.dataset.p === p ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
-  S.timers.forEach(clearInterval); S.timers = []; S.reload = null;
-  if (!same) { $("#pact").innerHTML = ""; S.updated = null; fresh(); window.scrollTo(0, 0); }
-  $("#page").dataset.page = p;          // lets forms keep a reading width on wide screens
-  const pages = { home: pageHome, library: pageLibrary, watching: pageWatching, settings: pageSettings, server: pageServer };
-  (Object.hasOwn(pages, p) ? pages[p] : pageHome)();
+  if (how === "push" && location.hash !== "#" + r.at) {
+    history.replaceState({ ...history.state, y: window.scrollY }, "");      // where to come back to
+    history.pushState({ from: S.at }, "", "#" + r.at);
+  } else history.replaceState(history.state, "", "#" + r.at);               // an unknown address becomes Home's
+  S.page = r.page; S.at = r.at; Object.assign(W, r.w);
+  S.open.clear();
+  if (r.section) { if (r.section === "playback") setPref("fold.watch.playback", "open"); else S.openSection = r.section; }
+  titled(r.name);
+  app.querySelectorAll(".rail [data-p]").forEach(b => b.dataset.p === r.page ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  $("#pact").innerHTML = ""; S.updated = null; fresh(); window.scrollTo(0, 0);
+  S.y = how === "pop" && history.state ? history.state.y ?? null : null;
+  $("#page").dataset.page = r.page;          // lets forms keep a reading width on wide screens
+  ({ home: pageHome, library: pageLibrary, watching: pageWatching, settings: pageSettings, server: pageServer })[r.page]();
 }
+const titled = name => { document.title = `${name} · Dojo`; $("#ptitle").textContent = name; };
 window.addEventListener("popstate", () => { if (S.session && S.session.authed && !S.session.setup && $("#page")) go(location.hash.slice(1), "pop"); });
+// A link to one of Dojo's own addresses opens here; with Ctrl, ⌘ or the middle button it's a new tab, like any link
+document.addEventListener("click", e => {
+  const a = e.target.closest('a[href^="#"]'), at = a && a.getAttribute("href").slice(1);
+  if (!at || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  if ("back" in a.dataset) history.back(); else go(at);
+});
+// "← where you came from": the browser's own Back, so that page opens where it was left; Watching when there's none
+function backLink() {
+  const from = history.state && history.state.from !== S.at && history.state.from;
+  return `<p class="wback"><a href="#${esc(from || "watching")}" class="wlink" ${from ? "data-back" : ""}>← ${esc(route(from || "watching").name)}</a></p>`;
+}
 window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+// ───────────────────────── find a title: everything Sonarr and Radarr know and everything ever watched, to its page
+function findTitle() {
+  const d = $("#finddlg"), q = $("#findq"), list = $("#findlist");
+  let t, asked = 0;
+  const show = async () => {
+    const n = ++asked, text = q.value.trim();
+    if (!text) { list.innerHTML = `<p class="note">Opens its story: who asked for it, which release was picked, who watched it, what went wrong.</p>`; return; }
+    const r = await api(`/api/find?${new URLSearchParams({ q: text })}`).catch(() => null);
+    if (n !== asked) return;
+    list.innerHTML = !r || !r.ok ? `<p class="note">Couldn't search just now. Try again in a moment.</p>`
+      : !r.titles.length ? `<p class="note">Nothing found. Sonarr and Radarr don't know a title like that, and nobody watched one.</p>`
+      : `<ul>${r.titles.map(x => `<li><a href="#${esc(atTitle(x.grp, x.via))}">${poster(x.art, "poster tiny", x.title)}<span><b>${esc(x.title)}</b>${x.year ? ` <span class="muted">${x.year}</span>` : ""}
+          <small>${[x.kind, x.have === false ? "not in the library yet" : "", x.last ? `last watched ${esc(when(x.last).split(",")[0].replace(/^[TY]/, c => c.toLowerCase()))}` : ""].filter(Boolean).join(" · ")}</small></span></a></li>`).join("")}</ul>`;
+  };
+  q.oninput = () => { clearTimeout(t); t = setTimeout(show, 160); };
+  // ↓ and ↑ walk through the results, Enter in the box opens the first one
+  d.onkeydown = e => {
+    const all = [q, ...list.querySelectorAll("a")], at = all.indexOf(document.activeElement);
+    const to = e.key === "ArrowDown" ? all[at + 1] : e.key === "ArrowUp" ? all[at - 1] : null;
+    if (to) { e.preventDefault(); to.focus(); }
+    if (e.key === "Enter" && at === 0 && all[1]) { e.preventDefault(); all[1].click(); }
+  };
+  list.onclick = e => { if (e.target.closest("a") && !e.ctrlKey && !e.metaKey) d.close(); };
+  d.onclick = e => { if (e.target === d) d.close(); };          // a click beside it
+  $("#findclose").onclick = () => d.close();
+  q.value = ""; show(); d.showModal(); q.focus();
+}
+document.addEventListener("keydown", e => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || !$("#find") || document.querySelector("dialog[open]") || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  e.preventDefault(); findTitle();
+});
 
 async function watchJobs() {
   // a newer Dojo is running (after an update): load it, unless there are unsaved changes
@@ -305,7 +408,7 @@ function openJob(id, title, onDone) {
       : `<span class="state-${esc(st)}">${{ queued: "Waiting for the server to start it", running: "Running", ok: "Done", failed: "Stopped with a problem. The log says where." }[st] || esc(st)}</span>`;
     if (st === "ok" || st === "failed") {
       clearInterval(jobPoll); watchJobs(); onDone && onDone(st);
-      if (!S.session.setup) { toast(`${$("#jobtitle").textContent}: ${st === "ok" ? "done" : "stopped with a problem"}`, st === "ok" ? "ok" : "fail"); if (S.page) go(S.page, "stay"); }
+      if (!S.session.setup) { toast(`${$("#jobtitle").textContent}: ${st === "ok" ? "done" : "stopped with a problem"}`, st === "ok" ? "ok" : "fail"); if (S.redraw) S.redraw(); }
     }
   };
   jobPoll = setInterval(tick, 1000); tick();
@@ -344,7 +447,7 @@ const src = (l, html) => l ? `<a class="src" href="${esc(lanUrl(l.port) + (l.pat
 const at = (app, path, html) => src({ port: PORTS[app], path, app }, html);
 // the app's icon, passed on by Dojo (so it also shows when Dojo is opened over HTTPS)
 // the apps' own icons, through Dojo; Dojo's is its own, and Caddy (which has none to ask for) gets a padlock: it does the HTTPS
-function appIcon(name, src = name.toLowerCase() === "dojo" ? "/static/mark.png" : `/api/appicon/${name.toLowerCase()}`) {
+function appIcon(name, src = /^(dojo|report a problem)/i.test(name) ? "/static/mark.png" : `/api/appicon/${name.toLowerCase()}`) {
   if (name.toLowerCase() === "caddy") return `<svg class="appicon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="#22b638" stroke-width="2.4" stroke-linecap="round"/><rect x="4.5" y="10.5" width="15" height="11" rx="2.5" fill="#22b638"/><circle cx="12" cy="15.4" r="1.7" fill="#0c0a09"/><path d="M12 16.5v2.2" stroke="#0c0a09" stroke-width="1.6" stroke-linecap="round"/></svg>`;
   if (!src) return `<span class="appicon letter" aria-hidden="true">${esc(name[0])}</span>`;
   return `<img class="appicon" src="${esc(src)}" alt=""
@@ -355,7 +458,7 @@ function jumpPad(a) {
   const list = ((a && a.apps) || []).filter(x => x.name !== "Dojo" && x.port);
   if (!list.length) return "";
   const url = x => location.protocol === "https:" && x.remote ? x.remote : lanUrl(x.port);
-  return `<div class="sec"><h2>Your apps</h2><a href="#server" data-goto="server">Addresses →</a></div>
+  return `<div class="sec"><h2>Your apps</h2><a href="#server">Addresses →</a></div>
     <div class="jumppad">${list.map(x => `<a class="jump" href="${esc(url(x))}" target="_blank" rel="noopener" title="Open ${esc(x.name)}: ${esc(x.job || "")}">${appIcon(x.name, x.icon)}<span><b>${esc(x.name)}</b><small>${esc(x.job || "")}</small></span></a>`).join("")}</div>`;
 }
 // Now playing: a card per stream (poster, who, where, how far, how it plays)
@@ -364,17 +467,11 @@ function playingCards(now) {
     const art = x.art ? `style="--art:url('/api/art/${esc(x.art)}')"` : "";
     const how = x.via === "livetv" ? "live TV" : x.method;
     return `<div class="pcard" ${art} title="${esc(howWords(how).long)}">${poster(x.art, "poster", x.grp)}
-      <div class="pc-b"><a href="#watching" class="wlink pc-t" data-home-title="${esc(x.grp || "")}" data-home-via="${esc(x.via || "")}">${esc(x.title)}</a>
-        <div class="pc-w">${avatar(x.user, x.user_id, "avatar sm")}${esc(x.user)}${x.paused ? `<span class="muted">&nbsp;· paused</span>` : ""}</div>
+      <div class="pc-b"><a href="#${esc(x.grp ? atTitle(x.grp, x.via) : "watching")}" class="wlink pc-t">${esc(x.title)}</a>
+        <div class="pc-w">${avatar(x.user, x.user_id, "avatar sm")}${toPerson(x.user)}${x.paused ? `<span class="muted">&nbsp;· paused</span>` : ""}</div>
         <div class="pc-d">${esc([x.client, x.device].filter((v, i, l) => v && l.indexOf(v) === i).join(" on "))}</div>
         <div class="pc-f">${x.pct != null ? `<span class="pbar"><span style="width:${x.pct}%"></span></span>` : `<span style="flex:1"></span>`}${howTag(how)}</div></div></div>`;
   }).join("")}</div>`;
-}
-function shelf(items) {
-  if (items.length < 4) return `<div class="fewnew">${items.map(x => `<a class="fn" href="${esc(lanUrl(x.link.port) + x.link.path)}" target="_blank" rel="noopener" title="Open in Emby">
-      ${poster(x.art, "poster", x.title)}<span><span class="sh-t">${esc(x.title)}</span><span class="sh-s">${esc(x.sub || (x.kind === "movie" ? "movie" : ""))}</span></span></a>`).join("")}</div>`;
-  return `<div class="shelf">${items.map(x => `<a href="${esc(lanUrl(x.link.port) + x.link.path)}" target="_blank" rel="noopener" title="Open in Emby">
-      ${poster(x.art, "poster", x.title)}<div class="sh-t">${esc(x.title)}</div><div class="sh-s">${esc(x.sub || (x.kind === "movie" ? "movie" : ""))}</div></a>`).join("")}</div>`;
 }
 // ───────────────────────── the to-do list
 // Everything that waits for you, from every page, in one list: each item with the button that deals
@@ -391,30 +488,30 @@ async function collectTodos() {
   const stuck = ((home && home.stuck) || []).filter(r => importInfo(r).st !== "ok");
   for (const r of stuck) {
     const x = importInfo(r);
-    out.push({ page: "library", tag: "Library", title: `${esc(r.title)} isn't moving into the library`, detail: esc(x.detail), actions: fixButton(x.fix) });
+    out.push({ page: "library", tag: "Library", title: `${toStory(r.title)} isn't moving into the library`, detail: esc(x.detail), actions: fixButton(x.fix) });
   }
   if (fc) {
     const App = x => x === "radarr" ? "Radarr" : "Sonarr";
     for (const r of (fc.reports || []).filter(r => r.status === "waiting"))
-      out.push({ page: "library", tag: "Library", title: `Is ${esc(r.title)} the right ${/S\d\dE\d\d/.test(r.title) ? "episode" : "movie"}?`,
+      out.push({ page: "library", tag: "Library", title: `Is ${toStory(r.title)} the right ${/S\d\dE\d\d/.test(r.title) ? "episode" : "movie"}?`,
         detail: `${esc(r.name)} says it's the wrong one${r.note ? `: “${esc(r.note)}”` : ""}. Only a person can tell: play a minute of it.`,
-        actions: `<button class="btn primary" data-qjob="report-replace ${esc(r.id)}" title="Blocklist this release and fetch another">Replace</button> <button class="btn" data-qjob="report-dismiss ${esc(r.id)}" title="It's the right one: leave it">Keep</button>` });
+        actions: `<button class="btn primary" data-qjob="report-replace ${esc(r.id)}" data-what="${esc(r.title)}" data-file="${esc(r.file)}" data-scope="${esc(r.scope)}" title="Blocklist this release and fetch another">Replace</button> <button class="btn" data-qjob="report-dismiss ${esc(r.id)}" title="It's the right one: leave it">Keep</button>` });
     const held = fc.paused === "off" ? "you asked to decide yourself (Settings → Damaged copies)" : "today's automatic replacements are used up";
     for (const r of (fc.review || []).filter(r => r.check === "unclear" || r.check === "damaged"))
-      out.push({ page: "library", tag: "Library", title: `${esc(r.title)} ${r.check === "damaged" ? "is damaged" : "may be damaged"}`,
+      out.push({ page: "library", tag: "Library", title: `${toStory(r.title)} ${r.check === "damaged" ? "is damaged" : "may be damaged"}`,
         detail: r.check === "damaged" ? `It broke while playing and again when read from start to end. It isn't replaced by itself because ${held}. Replace fetches another copy now.`
           : "It broke while playing, and reading the whole file couldn't finish (Emby busy or away). Replace fetches another copy; Keep leaves it.",
-        actions: `<button class="btn primary" data-qjob="replace-file ${esc(r.id)}" title="Blocklist this release in ${App(r.app)} and fetch another">Replace</button> <button class="btn" data-qjob="keep-file ${esc(r.id)}" title="It plays fine: leave it, read again in 30 days">Keep</button>` });
+        actions: `<button class="btn primary" data-qjob="replace-file ${esc(r.id)}" data-what="${esc(r.title)}" data-file="${esc(r.file)}" title="Blocklist this release in ${App(r.app)} and fetch another">Replace</button> <button class="btn" data-qjob="keep-file ${esc(r.id)}" title="It plays fine: leave it, read again in 30 days">Keep</button>` });
     const seen = new Set();
     for (const e of (fc.events || []).filter(e => e.state === "manual")) {
       if (seen.has(e.title)) continue; seen.add(e.title);
       const port = e.app === "radarr" ? 7878 : 8989;
-      out.push({ page: "library", tag: "Library", title: `Pick another copy of ${esc(e.title)}`,
+      out.push({ page: "library", tag: "Library", title: `Pick another copy of ${toStory(e.title)}`,
         detail: `It's damaged, and ${App(e.app)} has no record of grabbing it, so ninjarr can't swap it by itself. In ${App(e.app)}, use Interactive Search on it.`,
         actions: `<a class="btn" href="${esc(lanUrl(port))}" target="_blank" rel="noopener">Open ${App(e.app)}</a>` });
     }
     for (const r of (fc.aio ? fc.aio.repairs : []).filter(r => r.state === "failed"))
-      out.push({ page: "library", tag: "Library", title: `${esc(r.name)} couldn't be replaced`,
+      out.push({ page: "library", tag: "Library", title: `${toStory(r.name)} couldn't be replaced`,
         detail: `It's damaged and no other copy was found${r.error ? ` (${esc(r.error)})` : ""}. Search for it again in Sonarr or Radarr.`, actions: "" });
   }
   for (const c of (h && h.checks) || []) {
@@ -422,7 +519,7 @@ async function collectTodos() {
     if (c.label === "Damaged copies") continue;                 // the Library items above say it, with their buttons
     if (c.label === "Broken file names" && stuck.length) continue;
     const page = TODO_PAGE[c.group] || "home";
-    out.push({ page, tag: page === "server" ? "Server" : "Apps", tone: c.status, title: esc(c.label), detail: esc(c.detail || ""), actions: fixButton(c.fix) });
+    out.push({ page, tag: page === "server" ? "Server" : "Apps", tone: c.status, title: esc(c.todo || c.label), detail: esc(c.detail || ""), actions: fixButton(c.fix) });
   }
   if (v && v.update_available === true) {
     const n = v.news || {};
@@ -456,8 +553,11 @@ function bindActions(el, reload) {
     }
     runJob(b.dataset.job);
   });
-  el.querySelectorAll("[data-goto]").forEach(b => b.onclick = e => { e.preventDefault(); go(b.dataset.goto); });
+  el.querySelectorAll("[data-goto]").forEach(b => b.onclick = () => go(b.dataset.goto));
   el.querySelectorAll("[data-qjob]").forEach(b => b.onclick = async () => {
+    const { what, file, scope } = b.dataset, more = { season: " The viewer asked for the whole season, so all of its files go.", series: " The viewer asked for the whole series, so all of its files go." }[scope] || "";
+    if (/replace/.test(b.dataset.qjob) && !(await ask({ title: `Replace ${what}?`, ok: "Replace",
+        body: `${file ? `${file}\n\n` : ""}This copy is deleted and its release never picked again. Sonarr or Radarr then looks for another one; until it's found, nobody can watch it.${more}` }))) return;
     b.parentNode.querySelectorAll("button").forEach(x => x.disabled = true);
     const done = await quietJob(b.dataset.qjob);
     toast(done ? (/replace/.test(b.dataset.qjob) ? "Blocklisted; another copy is on its way." : "Kept.") : "That didn't go through. Try again in a minute.", done ? "ok" : "fail");
@@ -489,13 +589,9 @@ const helpBtn = key => `<button type="button" class="help" data-help="${key}" ar
 
 // ───────────────────────── home
 async function pageHome() {
-  const el = $("#page");
-  el.innerHTML = `<div class="sk-stack">${sk(70, "50%")}${sk(160)}${sk(24, "24%")}${sk(110)}</div>`;
-  const load = async () => {
+  poll(await draw(`<div class="sk-stack">${sk(70, "50%")}${sk(160)}${sk(24, "24%")}${sk(110)}</div>`, async () => {
     const [T, st] = await Promise.all([collectTodos(), api("/api/stack?window=7d").catch(() => null)]);
     const checks = (T.h && T.h.checks) || [], a = await api("/api/apps").catch(() => null);
-    if (S.page !== "home") return;      // left Home while the apps were answering
-    stamp();
     const home = T.home || {}, now = home.now || [], wk = home.week || {};
     const todo = T.list, fails = todo.filter(t => t.tone === "fail");
     const unseen = T.unseen.length ? `Couldn't check ${andList(T.unseen)} just now; Dojo tries again by itself.` : "";
@@ -525,25 +621,24 @@ async function pageHome() {
           <div><h3>${esc(c.label)}</h3>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>${fixButton(c.fix)}</div>`;
     const groups = [...new Set(checks.map(c => c.group))];
     const all = groups.map(g => `<div class="group-title">${esc(g)}</div><div class="checks">${checks.filter(c => c.group === g).map(row).join("")}</div>`).join("");
-    const chain = !checks.length ? "" : `<div class="chainline" role="list" aria-label="The streaming chain">${steps.map((x, i) => `${i ? `<span class="arr" aria-hidden="true">→</span>` : ""}
-        <button class="s ${x.s}" data-step="${i}" role="listitem" title="${esc(x.who)}"><i aria-hidden="true"></i>${x.what}</button>`).join("")}
-        <span class="cl-t">${bad ? `${plural(bad, "check")} of ${checks.length} need${bad === 1 ? "s" : ""} a look` : `All ${checks.length} checks pass`} · <button class="linkbtn" data-step="all">See them</button></span></div>
-        <div id="stepchecks" hidden></div>`;
-    el.innerHTML = `${status}${todoList(todo)}${jumpPad(a)}
-      ${now.length ? `<div class="sec"><h2>Playing now</h2><a href="#watching" data-goto="watching">Watching →</a></div>${playingCards(now)}` : ""}
-      <div class="sec"><h2>This week</h2></div>${recap}${chain}`;
-    bindActions(el, load);
-    el.querySelectorAll("[data-step]").forEach(b => b.onclick = () => {
-      const box = $("#stepchecks"), k = b.dataset.step;
-      if (!box.hidden && box.dataset.k === k) { box.hidden = true; return; }
-      box.dataset.k = k; box.hidden = false;
-      box.innerHTML = k === "all" ? all : `<div class="group-title">${steps[k].what} · ${esc(steps[k].who)}</div><div class="checks">${steps[k].cs.map(row).join("")}</div>`;
-      bindActions(box, load);
-    });
-    el.querySelectorAll("[data-home-title]").forEach(b => b.onclick = e => { e.preventDefault(); openTitle(b.dataset.homeTitle, b.dataset.homeVia); });
-  };
-  await load();
-  poll(load, 30000);
+    // one step's checks at a time, or all of them; what's open stays open while the page updates itself
+    const shown = k => S.open.has(`step:${k}`), box = (k, body) => `<div data-box="${k}" ${shown(k) ? "" : "hidden"}>${body}</div>`;
+    const chain = !checks.length ? "" : `<div class="chainline" role="group" aria-label="The streaming chain">${steps.map((x, i) => `${i ? `<span class="arr" aria-hidden="true">→</span>` : ""}
+        <button class="s ${x.s}" data-step="${i}" aria-expanded="${shown(i)}" title="${esc(x.who)}"><i aria-hidden="true"></i>${x.what}</button>`).join("")}
+        <span class="cl-t">${bad ? `${plural(bad, "check")} of ${checks.length} need${bad === 1 ? "s" : ""} a look` : `All ${checks.length} checks pass`} · <button class="linkbtn" data-step="all" aria-expanded="${shown("all")}">See them</button></span></div>
+        <div id="stepchecks">${steps.map((x, i) => box(i, `<div class="group-title">${x.what} · ${esc(x.who)}</div><div class="checks">${x.cs.map(row).join("")}</div>`)).join("")}${box("all", all)}</div>`;
+    return { html: `${status}${todoList(todo)}${jumpPad(a)}
+      ${now.length ? `<div class="sec"><h2>Playing now</h2><a href="#watching">Watching →</a></div>${playingCards(now)}` : ""}
+      <div class="sec"><h2>This week</h2></div>${recap}${chain}`, bind(el, reload) {
+      bindActions(el, reload);
+      el.querySelectorAll("[data-step]").forEach(b => b.onclick = () => {
+        const k = `step:${b.dataset.step}`, was = S.open.has(k);
+        S.open.clear(); if (!was) S.open.add(k);
+        el.querySelectorAll("[data-step]").forEach(x => x.setAttribute("aria-expanded", S.open.has(`step:${x.dataset.step}`)));
+        el.querySelectorAll("[data-box]").forEach(x => { x.hidden = !S.open.has(`step:${x.dataset.box}`); });
+      });
+    } };
+  }), 30000);
 }
 
 // A download Sonarr/Radarr finished but didn't import, and where ninjarr's fix for broken file
@@ -600,33 +695,29 @@ function bindLibButtons(el) {
 }
 // ───────────────────────── Library: are my files healthy and complete?
 async function pageLibrary() {
-  const el = $("#page");
   S.win = pref("period.library", "7d");
   if (!["24h", "7d", "30d"].includes(S.win)) S.win = "7d";
   const win = S.win;
   $("#pact").innerHTML = `<button class="btn" data-job="check-library" title="AIOStreams' full check starts over on every release, within 5 minutes. Takes a few hours; what's playing goes first.">Check whole library</button>`;
   $("#pact [data-job]").onclick = () => runJob("check-library");
-  const head = () => `<div class="subnav end">${periodSeg(["24h", "7d", "30d"])}</div>`;
-  const bindHead = () => el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { setPref("period.library", b.dataset.w); pageLibrary(); });
-  S.timers.forEach(clearInterval); S.timers = [];
-  el.innerHTML = head() + `<div class="sk-stack">${sk(80)}${sk(24, "24%")}${sk(220)}</div>`; bindHead();
-  const load = async () => {
-    const [T, d] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`).catch(() => null)]);
-    if (S.page !== "library") return;
-    const html = libraryPage(d, T, win);
-    stamp(); el.innerHTML = head() + html; bindHead(); bindLibButtons(el); bindActions(el, load); bindCharts(el);
-    el.querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { S.lf = b.dataset.lf; load(); });
-    const more = $("#ledmore", el); if (more) more.onclick = () => { S.ledAll = true; load(); };
-  };
-  await load();
-  poll(load, 60000);
+  const head = `<div class="subnav end">${periodSeg(["24h", "7d", "30d"])}</div>`;
+  poll(await draw(head + `<div class="sk-stack">${sk(80)}${sk(24, "24%")}${sk(220)}</div>`, async () => {
+    const [T, d] = await Promise.all([collectTodos(), api(`/api/stack?window=${win}`)]);
+    if (!d.flow) return null;
+    return { html: head + libraryPage(d, T, win), bind(el, reload) {
+      bindLibButtons(el); bindActions(el, reload); bindCharts(el);
+      el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { setPref("period.library", b.dataset.w); pageLibrary(); });
+      el.querySelectorAll("[data-lf]").forEach(b => b.onclick = () => { S.lf = b.dataset.lf; reload(); });
+      const more = $("#ledmore", el); if (more) more.onclick = () => { S.ledAll = true; reload(); };
+    } };
+  }), 60000);
 }
 
 // every damaged copy in 30 days, however it was found, newest first; a season pack on one row
 function fixedRows(fc) {
   const day = 86400, rows = [], App = x => x === "radarr" ? "Radarr" : "Sonarr";
   for (const r of fc.aio ? fc.aio.repairs : [])
-    rows.push({ at: r.at || 0, name: r.name, by: "AIOStreams' check", why: r.reason === "failed" ? "Gone from usenet" : "Parts missing",
+    rows.push({ at: r.at || 0, name: r.name, files: [r.release], by: "AIOStreams' check", why: r.reason === "failed" ? "Gone from usenet" : "Parts missing",
       what: r.state === "done" ? `<span class="tag2 ok">Replaced</span>` : r.state === "failed" ? `<span class="tag2 meh">Couldn't be replaced</span>` : `<span class="tag2">Finding another copy</span>`,
       stuck: r.state === "failed" });
   for (const e of fc.events || []) {
@@ -648,23 +739,21 @@ function reportResult(r) {
   const ok = t => `<span class="tag2 ok">${t}</span>`, meh = t => `<span class="tag2 meh">${t}</span>`, plain = t => `<span class="tag2">${t}</span>`;
   const scope = r.scope === "season" ? ` · season ${r.season ?? ""}` : r.scope === "series" ? " · whole series" : "";
   return ({ replaced: ok((r.by_admin ? "Replaced by you" : "Replaced") + scope), manual: meh("Pick another in Sonarr or Radarr"), dismissed: plain("Kept by you"),
-    gone: plain("Already replaced"), failed: meh("Replace failed"), limit: plain("Too many reports that day"), limit_replace: plain("Daily replacements used up"), checking: plain("Being checked"),
+    gone: plain("Already replaced"), failed: meh("Replace failed"), checking: plain("Being checked"),
     replacing: plain("Being replaced"), no_language: plain("No copy with the language yet, kept") }[r.status])
     || plain({ damaged: "Damaged, kept", fine: "File is fine, kept", language_missing: "No language, kept", language_none: "No copy with the language yet, kept", language_ok: "Language is there", unknown: "Couldn't tell" }[r.verdict] || "–");
 }
 
 function libraryPage(d, T, win) {
-  if (!d || !d.flow) return `<div class="empty"><h3>Couldn't collect the numbers</h3><p>One of the apps isn't answering. Home shows which.</p></div>`;
   const f = d.flow, L = d.library, H = d.healing, fc = T.fc;
   const span = { "24h": "24 hours", "7d": "7 days", "30d": "30 days" }[win];
-  const w = (x, of) => of ? Math.max(2, Math.round(100 * x / of)) : 0;
+  const w = (x, of) => of && x ? Math.max(2, Math.round(100 * x / of)) : 0;
   const mins = m => m == null ? "–" : m < 2 ? "within a minute" : m < 90 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
   const bar = (label, sub, val, of, cls = "") => `<div class="bar"><span class="label">${label}${sub ? `<small>${sub}</small>` : ""}</span>
       <span class="track"><span class="fill ${cls}" style="width:${w(val, of)}%"></span></span><span class="n">${val}</span></div>`;
   const pctTxt = (p, good, meh) => p == null ? "–" : `<span class="${p >= good ? "good" : p >= meh ? "meh" : "bad"}">${p}%</span>`;
   const P = L.plays, M = L.missing, broken = P ? P.degraded + P.dead : 0, missing = M.episodes + M.movies;
   const unsure = M.episodes == null || M.movies == null;       // Sonarr or Radarr didn't answer
-  const t = list => list.map(x => `${src(x.link, esc(x.title))}${x.n > 1 ? ` <span class="meta">(${x.unit ? plural(x.n, x.unit) : x.n})</span>` : ""}`).join(" · ");
   const lt = d.livetv;
   const ltNote = !lt || lt.ok ? "" : `<p class="note">${{ "no-key": "Connect Dojo to Dispatcharr in Settings → Live TV to see live TV in Dojo.",
       rejected: "Dispatcharr turned down Dojo's API key. Connect again in Settings → Live TV.", down: "Dispatcharr isn't answering." }[lt.reason] || ""}</p>`;
@@ -692,28 +781,28 @@ function libraryPage(d, T, win) {
     const shown = all.filter(r => lf === "all" || (lf === "viewers" ? r.viewer : r.stuck));
     const cut = S.ledAll ? shown : shown.slice(0, 12);
     const files = r => r.files && r.files.length > 1 ? ` <span class="muted small" title="${esc(r.files.join("\n"))}">· ${plural(r.files.length, "file")}</span>` : "";
-    ledger = `<div class="sec"><h2>Fixed by itself ${helpBtn("checks")}</h2>
+    ledger = `<div class="sec"><h2>What ninjarr did ${helpBtn("checks")}</h2>
         ${all.length ? `<div class="seg sm" role="group" aria-label="Show">${[["all", "All"], ["viewers", "From viewers"], ["stuck", "Couldn't fix"]].map(([k, n]) => `<button data-lf="${k}" aria-pressed="${lf === k}">${n}</button>`).join("")}</div>` : ""}</div>
-      ${cut.length ? `<div class="tablewrap"><table class="ledger"><thead><tr><th>When</th><th>Title</th><th>What was wrong</th><th>Found by</th><th>Result</th></tr></thead><tbody>
-        ${cut.map(r => `<tr><td class="muted">${r.at ? esc(when(r.at)) : "–"}</td><td${r.files && r.files.length === 1 ? ` title="${esc(r.files[0])}"` : ""}>${esc(r.name)}${files(r)}${r.note ? `<div class="muted small">“${esc(r.note)}”</div>` : ""}</td>
-          <td class="muted">${r.why}</td><td class="muted">${r.by}</td><td>${r.what}${r.details ? ` <button class="btn plain small" data-details="${esc(r.details)}" title="Every app's logs on this title, keys and addresses blanked out: paste it into a bug report or a chat">Copy details</button>` : ""}</td></tr>`).join("")}
+      ${cut.length ? `<div class="tablewrap"><table class="ledger cards"><thead><tr><th>When</th><th>Title</th><th>What was wrong</th><th>Found by</th><th>Result</th></tr></thead><tbody>
+        ${cut.map(r => `<tr><td class="muted">${r.at ? esc(when(r.at)) : "–"}</td><td class="c-title"${r.files && r.files.length === 1 ? ` title="${esc(r.files[0])}"` : ""}>${toStory(r.name)}${files(r)}${r.note ? `<div class="muted small">“${esc(r.note)}”</div>` : ""}</td>
+          <td class="muted" data-l="Problem">${r.why}</td><td class="muted" data-l="Found by">${r.by}</td><td>${r.what}${r.details ? ` <button class="btn plain small" data-details="${esc(r.details)}" title="Every app's logs on this title, with names, keys and addresses blanked out: paste it into a bug report or a chat">Copy details</button>` : ""}</td></tr>`).join("")}
         </tbody></table></div>${shown.length > cut.length ? `<p class="note"><button class="linkbtn" id="ledmore">Show all ${shown.length}</button></p>` : ""}`
         : `<p class="lead-s">${lf === "all" ? "No damaged copies in the last 30 days." : "Nothing here in the last 30 days."}</p>`}
-      <p class="note">Every way a bad copy is found, in one list: AIOStreams' check, playback (confirmed by a full read), and reports from viewers. Last 30 days.${fc.reports_on ? "" : " The viewers' Report a problem page is off (Settings → Report a problem)."}</p>`;
+      <p class="note">Every damaged or wrong copy that was found in the last 30 days, and what came of it. AIOStreams' check, playback (confirmed by a full read) and reports from viewers find them.${fc.reports_on ? "" : " The viewers' Report a problem page is off (Settings → Report a problem)."}</p>`;
   }
 
   // 4 · details, folded
   const notFound = missing || f.stuck.length ? fold("lib.missing", "Not found yet",
       `${[M.episodes && plural(M.episodes, "episode"), M.movies && plural(M.movies, "movie")].filter(Boolean).join(" and ") || "nothing missing"}${f.stuck.length ? ` · ${plural(f.stuck.length, "request")} waiting over 2 hours` : ""} · Sonarr and Radarr keep looking`, `
-      ${missing ? `<div class="task"><div><h3>${[M.episodes && plural(M.episodes, "episode"), M.movies && plural(M.movies, "movie")].filter(Boolean).join(" and ")} aired or came out, but no release is found yet</h3><p>${t(M.titles)}</p></div>
+      ${missing ? `<div class="task"><div><h3>${[M.episodes && plural(M.episodes, "episode"), M.movies && plural(M.movies, "movie")].filter(Boolean).join(" and ")} aired or came out, but no release is found yet</h3><p>${titleList(M.titles)}</p></div>
         <div class="actions"><button class="btn" data-libs="sonarr/search-missing radarr/search-missing">Search now</button></div></div>` : ""}
-      ${f.stuck.length ? `<div class="task"><div><h3>${plural(f.stuck.length, "request")} waiting over 2 hours</h3><p>${f.stuck.map(x => `${src(x.link, esc(x.title))}${x.by ? ` <span class="meta">(${esc(x.by)}, ${x.age_h} h)</span>` : ""}`).join(" · ")}<br>Usually nothing in your language or quality is out yet.</p></div></div>` : ""}`) : "";
+      ${f.stuck.length ? `<div class="task"><div><h3>${plural(f.stuck.length, "request")} waiting over 2 hours</h3><p>${f.stuck.map(x => `${toStory(x.title)} <span class="meta">(${[x.by && esc(x.by), `${x.age_h} h`, x.link && src(x.link, `open in ${esc(x.link.app)}`)].filter(Boolean).join(", ")})</span>`).join(" · ")}<br>Usually nothing in your language or quality is out yet.</p></div></div>` : ""}`) : "";
   const healing = H.failed ? fold("lib.healing", "Downloads that failed", `${H.replaced} of ${H.failed} replaced by Sonarr and Radarr in ${span}${H.waiting_count ? ` · ${H.waiting_count} still missing` : ""}`, `
       <p class="lead-s">Releases that failed to download or vanished from usenet, and whether Sonarr and Radarr found another by themselves. A season pack counts once.</p>
       <div class="panel"><ul class="list">
         <li><span>Releases that failed</span><span class="count">${H.failed}</span></li>
         <li><span>Replaced by themselves</span><span class="count ${H.replaced === H.failed ? "good" : ""}">${H.replaced}</span></li>
-        <li><span>Episodes and films still missing${H.waiting.length ? `<div class="small muted">${H.waiting.map(x => src(x.link, esc(x.title))).join(", ")}</div>` : ""}</span><span class="count ${H.waiting_count ? "meh" : ""}">${H.waiting_count}</span></li>
+        <li><span>Episodes and films still missing${H.waiting.length ? `<div class="small muted">${H.waiting.map(x => toStory(x.title)).join(", ")}</div>` : ""}</span><span class="count ${H.waiting_count ? "meh" : ""}">${H.waiting_count}</span></li>
       </ul></div>`) : "";
   return `${silent}${tiles}${needs}${ledger}
     <div class="sec"><h2>Details</h2></div><div class="foldlist">
@@ -743,7 +832,7 @@ function checksFold(d, P, broken) {
     pending.length ? `${plural(pending.length, "file")} waiting for a full read` : "nothing waiting for a full read",
     d.paused === "off" ? "replacing: you decide" : ""].filter(Boolean).join(" · ");
   return fold("lib.checks", "Checks running", sum, `
-    ${broken ? `<div class="task"><div><h3>${plural(broken, "file")} with parts missing or gone from usenet</h3><p>${P.items.map(x => `<span class="${x.dead ? "bad" : "meh"}">${src(x.link, esc(x.title))}</span>`).join(" · ")}${P.more ? ` <span class="meta">and ${P.more} more</span>` : ""}<br>AIOStreams has them replaced by itself; Replace does it now.</p></div>
+    ${broken ? `<div class="task"><div><h3>${plural(broken, "file")} with parts missing or gone from usenet</h3><p>${P.items.map(x => `<span class="${x.dead ? "bad" : "meh"}">${toStory(x.title)}</span>`).join(" · ")}${P.more ? ` <span class="meta">and ${P.more} more</span>` : ""}<br>AIOStreams has them replaced by itself; Replace does it now.</p></div>
       <div class="actions"><button class="btn" data-libs="sonarr/replace-broken radarr/replace-broken" data-confirm="replace">Replace ${broken}</button></div></div>` : ""}
     <h3 class="sub">Full check, by AIOStreams</h3>
     ${a ? `<div class="wfacts">
@@ -754,39 +843,24 @@ function checksFold(d, P, broken) {
     </div>` : `<p class="lead-s">No numbers yet; they show up within 5 minutes.</p>`}
     <h3 class="sub">Broke while playing, then a full read, by ninjarr</h3>
     <div class="wfacts">
-      ${pending.length ? pending.map(r => `<span>${esc(r.title)} ${WHY[r.why] || WHY.other}: ${r.check === "reading" ? `being read now (since ${esc(when(r.check_at))})` : "waits its turn (starts when nobody is watching)"}</span>`).join("") : `<span>Nothing waiting to be read.</span>`}
+      ${pending.length ? pending.map(r => `<span>${toStory(r.title)} ${WHY[r.why] || WHY.other}: ${r.check === "reading" ? `being read now (since ${esc(when(r.check_at))})` : "waits its turn (starts when nobody is watching)"}</span>`).join("") : `<span>Nothing waiting to be read.</span>`}
       ${verified.length ? `<span>In 30 days: ${plural(verified.length, "file")} read in full, ${vn("fine")} played through and stayed, ${vn("replaced") + vn("manual") + vn("damaged")} broke</span>` : ""}
       ${d.paused === "off" ? `<span>Damage found is not replaced by itself: it waits for you (Settings → Damaged copies).</span>` : ""}
     </div>
     ${verified.length ? `<div class="tablewrap"><table class="ptable"><thead><tr><th>When</th><th>File</th><th>Result</th><th>Took</th></tr></thead><tbody>
-      ${verified.map(v => `<tr><td class="muted">${esc(when(v.at))}</td><td title="${esc(v.file)}">${esc(v.title)}<div class="muted small">${esc(v.file)}</div></td><td>${RESULT[v.result]}</td><td class="muted">${v.seconds >= 60 ? `${Math.round(v.seconds / 60)} min` : `${v.seconds} s`}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
+      ${verified.map(v => `<tr><td class="muted">${esc(when(v.at))}</td><td title="${esc(v.file)}">${toStory(v.title)}<div class="muted small">${esc(v.file)}</div></td><td>${RESULT[v.result]}</td><td class="muted">${v.seconds >= 60 ? `${Math.round(v.seconds / 60)} min` : `${v.seconds} s`}</td></tr>`).join("")}</tbody></table></div>` : ""}`);
 }
 
 // ───────────────────────── Watching: who watched what, and does it play well?
 async function pageWatching() {
-  const el = $("#page");
   S.win = pref("period.stats", "7d");
   if (!["24h", "7d", "30d", "90d", "all"].includes(S.win)) S.win = "7d";
-  const head = () => W.view === "stats" || W.view === "person" ? `<div class="subnav end">${periodSeg(["24h", "7d", "30d", "90d", "all"])}</div>` : "";
-  const bindHead = () => el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { setPref("period.stats", b.dataset.w); pageWatching(); });
-  S.timers.forEach(clearInterval); S.timers = [];
-  el.innerHTML = head() + `<div class="sk-stack">${sk(76)}${sk(30, "45%")}${sk(140)}${sk(120)}</div>`; bindHead();
-  const load = async () => {
-    const html = await watching();
-    if (html == null) return;
-    stamp();
-    $("#ptitle").textContent = W.view === "title" ? W.grp : W.view === "person" ? W.person : W.view === "history" ? "All plays" : "Watching";
-    el.innerHTML = head() + html; bindHead();
-    bindWatching(el, load); bindActions(el, load);
-  };
-  await load();
-  poll(load, 60000);
-}
-// a title's page from anywhere in Dojo
-function openTitle(grp, via) {
-  if (!grp) return go("watching");
-  W.from = S.page === "watching" && W.view !== "title" ? W.view : "stats"; W.view = "title"; W.grp = grp; W.via = via || "";
-  S.page === "watching" ? pageWatching() : go("watching");
+  const head = W.view === "stats" || W.view === "person" ? `<div class="subnav end">${periodSeg(["24h", "7d", "30d", "90d", "all"])}</div>` : "";
+  const view = { person: watchPerson, title: watchTitle, history: watchHistory, stats: watching }[W.view];
+  poll(await draw(head + `<div class="sk-stack">${sk(76)}${sk(30, "45%")}${sk(140)}${sk(120)}</div>`, async () => {
+    const html = await view();
+    return html == null ? null : { html: head + html, bind(el, reload) { bindWatching(el, reload); bindActions(el, reload); } };
+  }), 60000);
 }
 function requestsFold(f, span, mins, bar) {
   if (!f.requested && !f.grabs) return "";
@@ -811,7 +885,7 @@ function indexersFold(d, pctTxt) {
         : `None of these releases could be matched to AIOStreams' library (${d.indexer_check.aio} releases there), so Complete on usenet is empty.`}</span>` : ""}</p>`);
 }
 // ───────────────────────── Watching: Dojo's own watch history
-// Views: stats (the period at a glance), history (every play, filterable), a person, a title.
+// Views, each with its own address: stats (the period at a glance), history (every play, filterable), a person, a title.
 const W = { view: "stats", page: 1, q: "", kind: "", user: "", why: "", metric: "plays", top: "series", rank: "hours" };
 // one meaning per colour: what was watched in colour; how it played in greys, with conversion in amber
 const SER = { Episodes: "var(--s1)", Movies: "var(--s2)", "Live TV": "var(--s3)", "Direct play": "var(--n1)", "Direct stream": "var(--n2)", Transcode: "var(--warn)", File: "var(--n1)", "On screen": "var(--n2)" };
@@ -826,8 +900,11 @@ const poster = (id, cls = "poster", label = "") => id
 const avatar = (name, id, cls = "avatar") => id
   ? `<span class="${cls}"><img src="/api/art/${esc(id)}?user=1" alt="" loading="lazy" onerror="this.parentNode.classList.add('none');this.remove()"><span class="ph">${initials(name)}</span></span>`
   : `<span class="${cls} none"><span class="ph">${initials(name)}</span></span>`;
-const toPerson = name => `<a href="#watching" class="wlink" data-wperson="${esc(name)}">${esc(name)}</a>`;
-const toTitle = (grp, via, text) => `<a href="#watching" class="wlink" data-wtitle="${esc(grp)}" data-wvia="${esc(via || "")}">${text ?? esc(grp)}</a>`;
+const toPerson = name => `<a href="#${esc(atPerson(name))}" class="wlink">${esc(name)}</a>`;
+const toTitle = (grp, via, text) => `<a href="#${esc(atTitle(grp, via))}" class="wlink">${text ?? esc(grp)}</a>`;
+// a title in a sentence or a list, by whatever name an app gave it: its page finds out which one it is (/api/title)
+const toStory = name => `<a href="#${esc(atTitle(name))}" class="src" title="Its story: requests, releases, plays, problems">${esc(name)}</a>`;
+const titleList = list => list.map(x => `${toStory(x.title)}${x.n > 1 ? ` <span class="meta">(${x.unit ? plural(x.n, x.unit) : x.n})</span>` : ""}`).join(" · ");
 // how a play reached the player, in plain words: Emby's own terms ("direct play", "transcoding") mean little to most people
 const HOW = {
   "direct play": ["Plays as is", "The player plays the file as it is. Nothing is converted."],
@@ -922,16 +999,13 @@ const heatGrid = (heat, byDay = heat.map(r => r1(r.reduce((a, v) => a + v, 0) / 
     <span></span>${byHour.map((v, h) => `<span class="htot" title="${h}:00–${h + 1}:00: ${hrs(v)} in all"><span style="height:${100 * v / hm}%"></span></span>`).join("")}<span></span></div>`; };
 
 async function watching() {
-  if (W.view === "person") return watchPerson();
-  if (W.view === "title") return watchTitle();
-  if (W.view === "history") return watchHistory();
   const [st, home] = await Promise.all([watchStats(), api("/api/home").catch(() => null)]);
   const now = (home && home.now) || [];
   return st == null ? null : (now.length ? `<div class="sec first"><h2>Playing now</h2></div>${playingCards(now)}<div style="height:22px"></div>` : "") + st;
 }
 
 // Why Emby converts, heaviest first, in plain words: what happened, how much work it is for the
-// server, and what you can do about it. A row opens those plays in History.
+// server, and what you can do about it. A row opens those plays.
 const LOAD = { heavy: ["meh", "Heavy for the server"], light: ["good", "Light for the server"], setting: ["", "Caused by a setting"] };
 function reasonHelp(reason) {
   const r = reason.toLowerCase();
@@ -962,7 +1036,7 @@ function reasonsTable(reasons) {
   return `<div class="tablewrap"><table class="rtable"><thead><tr><th>Reason</th><th>Plays</th><th>Players</th><th>What happens</th><th>What helps</th></tr></thead>
 <tbody>
     ${reasons.map(x => { const h = reasonHelp(x.reason), [cls, label] = LOAD[h.load];
-      return `<tr data-why="${esc(x.reason)}" tabindex="0" title="Show these plays in History"><td>${esc(x.reason[0].toUpperCase() + x.reason.slice(1))}</td><td class="num">${x.n}</td>
+      return `<tr data-why="${esc(x.reason)}" tabindex="0" title="Show these plays"><td>${esc(x.reason[0].toUpperCase() + x.reason.slice(1))}</td><td class="num">${x.n}</td>
         <td>${esc(x.players.join(", "))}${x.more_players ? ` <span class="muted">+${x.more_players}</span>` : ""}</td>
         <td><span class="${cls}">${label}.</span> <span class="muted">${esc(h.what)}</span></td><td class="muted"><b class="rlabel">What helps: </b>${esc(h.help)}</td></tr>`; }).join("")}
   </tbody></table></div>`;
@@ -1043,13 +1117,13 @@ function serverParts(d, addr = null) {
         `GB in and out of the server in each ${unit}: streams to your players, usenet downloads, everything.`)}
     </div>`,
     appsSum: d.apps[0] ? `${d.apps.length} apps · ${esc(d.apps[0].label)} uses the most memory (${gbTxt(d.apps[0].mb)})` : "no readings yet",
-    apps: `<div class="tablewrap"><table class="ptable systable"><thead><tr><th>App</th>${addr ? "<th>Address</th>" : ""}<th>Memory · limit</th><th class="sp-c">Memory, last ${span}</th><th class="tr-c">Trend</th><th>CPU</th><th>Data in · out <span class="muted">${span}</span></th></tr></thead><tbody>
-      ${d.apps.map(a => `<tr><td>${appIcon(a.label)}${esc(a.label)}</td>${addr ? `<td class="small">${addr(a.label)}</td>` : ""}
-        <td class="memc"><div class="mem-t"><b>${gbTxt(a.mb)}</b>${a.limit_mb ? `<span class="muted"> of ${gbTxt(a.limit_mb)}</span>` : ""}</div>
+    apps: `<div class="tablewrap"><table class="ptable systable cards"><thead><tr><th>App</th>${addr ? "<th>Address</th>" : ""}<th>Memory · limit</th><th class="sp-c">Memory, last ${span}</th><th class="tr-c">Trend</th><th>CPU</th><th>Data in · out <span class="muted">${span}</span></th></tr></thead><tbody>
+      ${d.apps.map(a => `<tr><td class="c-title">${appIcon(a.label)}${esc(a.label)}</td>${addr ? `<td class="small" data-l="Address">${addr(a.label)}</td>` : ""}
+        <td class="memc" data-l="Memory"><div class="mem-t"><b>${gbTxt(a.mb)}</b>${a.limit_mb ? `<span class="muted"> of ${gbTxt(a.limit_mb)}</span>` : ""}</div>
           ${a.limit_mb ? `<span class="hb-t"><span style="width:${Math.min(100, Math.max(2, 100 * a.mb / a.limit_mb))}%${a.mb > 0.85 * a.limit_mb ? ";background:var(--warn)" : ""}"></span></span>` : ""}
           <div class="tr-m small">${trendTxt(a.trend)}</div></td>
         <td class="sp-c">${spark(a.spark, a.limit_mb)}</td><td class="tr-c">${trendTxt(a.trend)}</td>
-        <td class="num">${a.cpu == null ? "–" : Math.round(a.cpu) + "%"}</td><td class="num netc">${net(a.net)}${a.traffic && a.traffic.some(v => v) ? spark(a.traffic).replace('class="spark"', 'class="spark spark-net"') : ""}</td></tr>`).join("")}
+        <td class="num" data-l="CPU">${a.cpu == null ? "–" : Math.round(a.cpu) + "%"}</td><td class="num netc" data-l="Data">${net(a.net)}${a.traffic && a.traffic.some(v => v) ? spark(a.traffic).replace('class="spark"', 'class="spark spark-net"') : ""}</td></tr>`).join("")}
     </tbody></table></div>
     <p class="cap"><b>Memory · limit</b>: what the app uses now, out of the most it may use; past its limit an app is restarted. The line shows the last ${span}, with the limit as the dashed top.
       <b>Trend</b>: whether the app's memory keeps creeping up, judged from the lowest it drops back to over two days or more.
@@ -1060,8 +1134,8 @@ function serverParts(d, addr = null) {
 }
 
 async function watchStats() {
-  const d = await api(`/api/watching?window=${S.win}`).catch(() => null);
-  if (!d) return null;
+  const d = await api(`/api/watching?window=${S.win}`);
+  if (!d.ok && !d.message) return null;
   if (!d.ok) return `<div class="empty"><h3 class="sub">No watch history</h3><p>${esc(d.message || "")}</p></div>`;
   const T = d.totals, C = d.cards;
   const span = { "24h": "the last 24 hours", "7d": "the last 7 days", "30d": "the last 30 days", "90d": "the last 90 days", all: "all time" }[S.win];
@@ -1123,7 +1197,7 @@ async function watchStats() {
     <div class="panel wchart">${colChart({ labels, unit: W.metric === "hours" ? "h" : "", series: kindsT.map(k => ({ name: k, color: SER[k], values: d.by_time.map(b => b[W.metric][k]) })) })}
       <p class="cap">${W.metric === "plays" ? "How often something was played" : "Hours watched"} per ${unit}, split into episodes, movies and live TV.</p></div></div>
     <div><div class="wsec-h"><h3 class="sub">Hour by hour</h3></div>
-    <div class="panel" style="padding:14px 16px">${heatGrid(d.heat, d.weekday, d.hour)}<p class="cap">Each square is one hour of one weekday; the darker, the more was watched then. Hours per weekday on the right, per time of day along the bottom.</p></div></div>
+    <div class="panel" style="padding:14px 16px">${heatGrid(d.heat, d.weekday, d.hour)}<p class="cap">Each square is one hour of one weekday; the brighter, the more was watched then. Hours per weekday on the right, per time of day along the bottom.</p></div></div>
     </div>`)}
 
     ${fold("watch.playback", "How it plays", esc(pbSum), `
@@ -1141,15 +1215,16 @@ async function watchStats() {
           <td class="muted">${x.why ? esc(x.why[0].toUpperCase() + x.why.slice(1)) : "–"}</td></tr>`).join("")}</tbody></table></div>
       <p class="cap">Converted by Emby: the share of each player's watch time that Emby had to convert because the player can't handle the file.</p>
       ${qualityNote(d.quality)}
-      ${d.reasons.length ? `<h3 class="sub">Why Emby converts</h3>${reasonsTable(d.reasons)}<p class="cap">Tap a row to see those plays in History.</p>` : ""}`)}
-    <button class="fold linkfold" data-wview="history"><span><h3>All plays</h3><span class="sum">${plural(T.plays, "play")} in ${span} · search by person, title or player</span></span><span aria-hidden="true">→</span></button>
+      ${d.reasons.length ? `<h3 class="sub">Why Emby converts</h3>${reasonsTable(d.reasons)}<p class="cap">Tap a row to see those plays.</p>` : ""}`)}
+    <a class="fold linkfold" href="#plays"><span><h3>All plays</h3><span class="sum">${plural(T.plays, "play")} in ${span} · search by person, title or player</span></span><span aria-hidden="true">→</span></a>
     </div>
     <p class="note">${since}</p>`;
 }
 
 function historyTable(rows, opts = {}) {
   if (!rows.length) return `<div class="empty"><h3>No plays</h3><p>Nothing matches these filters.</p></div>`;
-  const tr = (r, i) => {
+  const tr = r => {
+    const k = `${r.started}-${r.user}`, open = S.open.has(`play:${k}`);
     const pct = r.runtime && r.position ? Math.min(100, Math.round(100 * r.position / r.runtime)) : null;
     const quality = r.src_res ? `${esc(r.src_res)}${r.stream_res && r.stream_res !== r.src_res ? ` → ${esc(r.stream_res)}` : ""}` : esc(r.source || "–");
     const det = [
@@ -1160,7 +1235,7 @@ function historyTable(rows, opts = {}) {
       ["How it played", r.method ? `${howWords(r.method).short}: ${howWords(r.method).long}` : ""], ["Why Emby converted it", r.reasons], ["IPTV login", r.login],
       ["Recorded", r.origin === "emby-log" ? "from Emby's activity log (start and stop only)" : "by Dojo"],
     ].filter(([, v]) => v);
-    return `<tr class="hrow" data-hrow="${i}">
+    return `<tr class="hrow ${open ? "open" : ""}" data-hrow="${esc(k)}">
         <td class="small muted nowrap t-when">${esc(when(r.started))}</td>
         ${opts.noUser ? "" : `<td class="nowrap t-who">${avatar(r.user, r.user_id, "avatar sm")}${toPerson(r.user)}</td>`}
         <td class="t-what"><div class="hwhat">${poster(r.group_id || r.item_id, "poster tiny", r.grp)}<span>${opts.noTitle ? esc(r.title) : toTitle(r.grp, r.via, esc(r.title))}
@@ -1168,21 +1243,22 @@ function historyTable(rows, opts = {}) {
         <td class="small t-player">${esc(r.client || r.device || "–")}${r.device && r.client && r.device !== r.client ? `<div class="meta">${esc(r.device)}</div>` : ""}</td>
         <td class="small nowrap t-q ${quality === "–" && !r.method ? "nil" : ""}">${quality} ${howTag(r.method)}</td>
         <td class="num nowrap t-w">${mins(r.watched)}</td>
-        <td class="prog t-p ${pct == null ? "nil" : ""}">${pct != null ? `<span class="pbar"><span style="width:${pct}%"></span></span><span class="small muted">${pct}%</span>` : `<span class="small muted">${r.via === "livetv" ? "live" : "–"}</span>`}</td></tr>
-      <tr class="hdet" data-hdet="${i}" hidden><td colspan="${opts.noUser ? 6 : 7}"><dl>${det.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join("")}</dl></td></tr>`;
+        <td class="prog t-p ${pct == null ? "nil" : ""}">${pct != null ? `<span class="pbar"><span style="width:${pct}%"></span></span><span class="small muted">${pct}%</span>` : `<span class="small muted">${r.via === "livetv" ? "live" : "–"}</span>`}</td>
+        <td class="t-more"><button class="more" data-more="${esc(k)}" aria-expanded="${open}" aria-label="Details of this play"><svg class="chev" aria-hidden="true"><use href="#i-chev"/></svg></button></td></tr>
+      <tr class="hdet" ${open ? "" : "hidden"}><td colspan="${opts.noUser ? 7 : 8}"><dl>${det.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join("")}</dl></td></tr>`;
   };
-  return `<div class="tablewrap"><table class="htable"><thead><tr><th>When</th>${opts.noUser ? "" : "<th>Who</th>"}<th>What</th><th>Player</th><th>Picture · how it played</th><th>Time watched</th><th>Reached</th></tr></thead>
+  return `<div class="tablewrap"><table class="htable"><thead><tr><th>When</th>${opts.noUser ? "" : "<th>Who</th>"}<th>What</th><th>Player</th><th>Picture · how it played</th><th>Time watched</th><th>Reached</th><th></th></tr></thead>
     <tbody>${rows.map(tr).join("")}</tbody></table></div>`;
 }
 
 async function watchHistory() {
   const qs = new URLSearchParams({ page: W.page, size: 25, q: W.q, kind: W.kind, user: W.user, why: W.why || "" });
-  const d = await api(`/api/watching/history?${qs}`).catch(() => null);
-  if (!d) return null;
+  const d = await api(`/api/watching/history?${qs}`);
+  if (!d.ok && !d.message) return null;
   if (!d.ok) return `<div class="empty"><h3>No watch history</h3><p>${esc(d.message || "")}</p></div>`;
   const from = d.total ? (W.page - 1) * 25 + 1 : 0, to = Math.min(d.total, W.page * 25);
-  return `<p class="wback"><a href="#watching" class="wlink" data-wview="stats">← Watching</a></p><div class="hfilters">
-      <input type="search" id="hq" placeholder="Search titles, people, players" value="${esc(W.q)}" aria-label="Search">
+  return `${backLink()}<div class="hfilters">
+      <input type="search" id="hq" placeholder="Search titles, people, players" value="${esc(W.q)}" aria-label="Search" data-typed>
       <select id="huser" aria-label="Person"><option value="">Everyone</option>${d.users.map(u => `<option ${u === W.user ? "selected" : ""}>${esc(u)}</option>`).join("")}</select>
       <div class="seg sm" role="group" aria-label="Kind">${[["", "All"], ["episode", "Episodes"], ["movie", "Movies"], ["channel", "Live TV"]].map(([k, n]) => `<button data-hkind="${k}" aria-pressed="${W.kind === k}">${n}</button>`).join("")}</div>
       ${W.why ? `<button class="chip" id="hwhy" title="Show all plays">Converted: ${esc(W.why)} <span aria-hidden="true">✕</span></button>` : ""}
@@ -1195,10 +1271,10 @@ async function watchHistory() {
 }
 
 async function watchPerson() {
-  const [d, h] = await Promise.all([api(`/api/watching/person?user=${encodeURIComponent(W.person)}&window=${S.win}`).catch(() => null),
+  const [d, h] = await Promise.all([api(`/api/watching/person?user=${encodeURIComponent(W.person)}&window=${S.win}`),
     api(`/api/watching/history?${new URLSearchParams({ user: W.person, size: 10 })}`).catch(() => null)]);
-  if (!d) return null;
-  const back = `<p class="wback"><a href="#watching" class="wlink" data-wview="${esc(W.from || "stats")}">← ${W.from === "history" ? "All plays" : "Watching"}</a></p>`;
+  const back = backLink();
+  if (!d.ok && !d.message) return null;
   if (!d.ok) return back + `<div class="empty"><h3>No watch history</h3></div>`;
   const R = d.requests, P = d.totals || {}, all = d.periods.find(p => p.label === "All time");
   const span = { "24h": "the last 24 hours", "7d": "the last 7 days", "30d": "the last 30 days", "90d": "the last 90 days", all: "all time" }[S.win];
@@ -1220,7 +1296,7 @@ async function watchPerson() {
 
     <div class="wgrid">
       <div><h2>Most watched <span class="muted small">· ${span}</span></h2><div class="panel" style="padding:12px 16px">${d.top.length ? hbars(d.top, x => x.hours, x => `${poster(x.art, "poster tiny", x.name)}${toTitle(x.name, x.via)}`) : `<p class="muted small">Nothing in this period.</p>`}</div></div>
-      <div><h2>When <span class="muted small">· ${span}</span></h2><div class="panel" style="padding:14px 16px">${heatGrid(d.heat)}<p class="cap">The darker a square, the more was watched in that hour of that weekday.</p></div></div>
+      <div><h2>When <span class="muted small">· ${span}</span></h2><div class="panel" style="padding:14px 16px">${heatGrid(d.heat)}<p class="cap">The brighter a square, the more was watched in that hour of that weekday.</p></div></div>
     </div>
 
     <div class="wgrid">
@@ -1231,75 +1307,79 @@ async function watchPerson() {
     </div>
 
     ${R.n ? `<h2>Requests</h2><p class="note" style="margin-top:0">${esc(d.user)} asked for ${plural(R.n, "title")} in Seerr · ${R.ready} ${R.ready === 1 ? "is" : "are"} in the library · ${R.watched} of ${R.ready === 1 ? "it" : "those"} watched${R.ready ? ` (${Math.round(100 * R.watched / R.ready)}%)` : ""}</p>
-      <div class="panel"><ul class="list">${R.latest.map(x => `<li><span>${src(x.link, esc(x.title))}</span><span class="meta">${x.watched ? `<span class="good">watched</span>` : x.ready ? "not watched yet" : "not in the library yet"} · ${esc(dayOf(x.when))}</span></li>`).join("")}</ul></div>` : ""}
+      <div class="panel"><ul class="list">${R.latest.map(x => `<li><span>${toStory(x.title)}</span><span class="meta">${x.watched ? `<span class="good">watched</span>` : x.ready ? "not watched yet" : "not in the library yet"} · ${esc(dayOf(x.when))}</span></li>`).join("")}</ul></div>` : ""}
 
-    <div class="wsec-h"><h2>Latest plays <span class="muted small">· all time</span></h2><a href="#watching" class="wlink small" data-whistory="${esc(d.user)}">All of ${esc(d.user)}'s plays</a></div>
+    <div class="wsec-h"><h2>Latest plays <span class="muted small">· all time</span></h2><a href="#${esc(atPlays({ user: d.user }))}" class="wlink small">All of ${esc(d.user)}'s plays →</a></div>
     ${h && h.ok ? historyTable(h.rows, { noUser: true }) : ""}`;
 }
 
 // a title's story across the apps, oldest first: asked for, picked, arrived, watched, broke, reported, replaced
-function storyList(st, isMovie) {
-  if (!st || !st.events || !st.events.length) return "";
+function storyList(d) {
+  if (!d.events.length) return "";
   const D = { info: "", good: "good", bad: "bad", you: "acc" };
-  return `<div class="sec"><h2>Its story</h2>${isMovie ? `<button class="btn quiet small" data-lookinto="${esc(W.grp)}" title="Every app's logs on it, keys and addresses blanked out: for a bug report or a chat">Look into it</button>` : ""}</div>
-    ${st.earlier ? `<p class="note" style="margin-top:0">${plural(st.earlier, "earlier event")} not shown.</p>` : ""}
-    <ul class="story">${st.events.map(e => `<li><span class="w">${esc(when(e.t))}</span><span class="d ${D[e.tone] || ""}" aria-hidden="true"></span>
-      <div><b>${e.ep ? `<span class="ep">${esc(e.ep)}</span>` : ""}${esc(e.what)}</b>${e.sub ? `<p>${esc(e.sub)}</p>` : ""}</div></li>`).join("")}</ul>`;
+  return `<div class="sec"><h2>Its story</h2></div>
+    ${d.earlier ? `<p class="note" style="margin-top:0">${plural(d.earlier, "earlier release")} picked, imported or removed ${d.earlier === 1 ? "isn't" : "aren't"} shown.</p>` : ""}
+    <ul class="story">${d.events.map(e => `<li><span class="w">${esc(when(e.t))}</span><span class="d ${D[e.tone] || ""}" aria-hidden="true"></span>
+      <div><b>${e.ep ? `<span class="ep">${esc(e.ep)}</span>` : ""}${esc(e.what)}</b>${e.sub || e.since ? `<p>${esc([e.sub, e.since && `since ${dayOf(e.since)}`].filter(Boolean).join(" · "))}</p>` : ""}</div></li>`).join("")}</ul>`;
 }
+// Any title, watched or not, by whatever name it was asked for; the address then becomes the name it's filed under
 async function watchTitle() {
-  const [d, h, st] = await Promise.all([api(`/api/watching/title?${new URLSearchParams({ grp: W.grp, via: W.via || "" })}`).catch(() => null),
-    api(`/api/watching/history?${new URLSearchParams({ grp: W.grp, size: 15 })}`).catch(() => null),
-    api(`/api/story?${new URLSearchParams({ grp: W.grp, via: W.via || "" })}`).catch(() => null)]);
-  if (!d) return null;
-  const back = `<p class="wback"><a href="#watching" class="wlink" data-wview="${esc(W.from || "stats")}">← ${W.from === "history" ? "All plays" : "Watching"}</a></p>`;
-  const isMovie = /\(\d{4}\)$/.test(W.grp) || (d.ok && d.kind === "movie");
-  if (!d.ok || !d.totals.plays) return back + `<div class="whead title">${poster(null, "poster xl", W.grp)}<div><h2>${esc(W.grp)}</h2><p class="muted small">Nobody has watched it yet.</p></div></div>${storyList(st, isMovie)}`;
-  const T = d.totals, kind = d.via === "livetv" ? "Live TV channel" : d.kind === "movie" ? "Movie" : "Series";
-  const emby = d.art ? { port: 8096, path: `/web/index.html#!/item?id=${d.art}&serverId=${d.server || ""}`, app: "Emby" } : null;
-  return `${back}
-    <div class="whead title">${poster(d.art, "poster xl", d.grp)}<div><p class="muted small" style="margin:0">${kind}</p><h2>${src(emby, esc(d.grp))}</h2>
-      <p class="muted small">${T.first ? `First watched ${esc(dayOf(T.first))} · last ${esc(when(T.last))}` : ""}</p>
-      <div class="wfacts"><span>Played <b>${T.plays}</b> ${T.plays === 1 ? "time" : "times"}</span><span><b>${hrs(T.hours)}</b> watched</span><span>by <b>${T.viewers}</b> ${T.viewers === 1 ? "person" : "people"}</span><span class="muted">all time</span></div></div></div>
-    ${storyList(st, isMovie)}
-    <h2>Who watched</h2>
-    <div class="tablewrap"><table><thead><tr><th>Who</th><th>Plays</th><th>Hours</th>${d.via === "livetv" ? "" : `<th title="Plays that reached 90% or more">Watched to the end</th>`}<th>Latest</th></tr></thead><tbody>
-      ${d.viewers.map(v => `<tr><td class="nowrap">${avatar(v.user, v.user_id, "avatar sm")}${toPerson(v.user)}</td><td class="num">${v.plays}</td><td class="num">${hrs(v.hours)}</td>${d.via === "livetv" ? "" : `<td class="num">${v.done}</td>`}<td class="small muted">${esc(when(v.last))}</td></tr>`).join("")}</tbody></table></div>
-    ${d.episodes.length ? `<h2>Episodes</h2><div class="tablewrap"><table><thead><tr><th>Episode</th><th>Started by</th><th>Finished by</th></tr></thead>
-<tbody>
-      ${d.episodes.map(e => `<tr><td>${esc(e.title.replace(d.grp + " ", ""))}</td><td class="small">${e.viewers.map(esc).join(", ")}</td><td class="small">${e.done.length ? e.done.map(esc).join(", ") : `<span class="muted">–</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
-    <h2>Plays</h2>${h && h.ok ? historyTable(h.rows, { noTitle: true }) : ""}`;
+  const d = await api(`/api/title?${new URLSearchParams({ name: W.grp, via: W.via })}`);
+  if (!d.ok) return null;
+  if (d.grp !== W.grp) { W.grp = d.grp; S.at = atTitle(d.grp, W.via); history.replaceState(history.state, "", `#${S.at}`); titled(d.grp); }
+  const h = !d.watched ? null : await api(`/api/watching/history?${new URLSearchParams({ grp: d.grp, size: 15, kind: W.via === "livetv" ? "channel" : "" })}`).catch(() => null);
+  const w = d.watched, live = d.kind === "channel", T = w && w.totals;
+  const silent = d.no_answer && d.no_answer.length ? `<p class="notice" role="status">Not every app answered just now, so something may be missing here.</p>` : "";
+  const facts = T ? `<p class="muted small">${T.first ? `First watched ${esc(dayOf(T.first))} · last ${esc(when(T.last))}` : ""}</p>
+      <div class="wfacts"><span>Played <b>${T.plays}</b> ${T.plays === 1 ? "time" : "times"}</span><span><b>${hrs(T.hours)}</b> watched</span><span>by <b>${T.viewers}</b> ${T.viewers === 1 ? "person" : "people"}</span><span class="muted">all time</span></div>`
+    : `<p class="muted small">${!d.known ? "Sonarr, Radarr and Emby don't know a title by this name." : d.have === false ? "Not in the library yet." : "Nobody has watched it yet."}</p>`;
+  const buttons = [...d.links.map(l => `<a class="btn" href="${esc(lanUrl(l.port) + l.path)}" target="_blank" rel="noopener">Open in ${esc(l.app)}</a>`),
+    d.kind === "movie" && d.known ? `<button class="btn quiet" data-lookinto="${esc(d.grp)}" title="What every app logged about it in 7 days, with names, keys and addresses blanked out: for a bug report or a chat">Look into it</button>` : ""].join("");
+  return `${backLink()}${silent}
+    <div class="whead title">${poster(d.art || (w && w.art), "poster xl", d.grp)}<div>${d.known ? `<p class="muted small" style="margin:0">${live ? "Live TV channel" : d.kind === "movie" ? "Movie" : "Series"}</p>` : ""}<h2>${esc(d.grp)}</h2>
+      ${facts}${buttons ? `<div class="actions" style="margin-top:14px">${buttons}</div>` : ""}</div></div>
+    ${storyList(d)}
+    ${!w ? "" : `<h2>Who watched</h2>
+    <div class="tablewrap"><table><thead><tr><th>Who</th><th>Plays</th><th>Hours</th>${live ? "" : `<th title="Plays that reached 90% or more">Watched to the end</th>`}<th>Latest</th></tr></thead><tbody>
+      ${w.viewers.map(v => `<tr><td class="nowrap">${avatar(v.user, v.user_id, "avatar sm")}${toPerson(v.user)}</td><td class="num">${v.plays}</td><td class="num">${hrs(v.hours)}</td>${live ? "" : `<td class="num">${v.done}</td>`}<td class="small muted">${esc(when(v.last))}</td></tr>`).join("")}</tbody></table></div>
+    ${w.episodes.length ? `<h2>Episodes</h2><div class="tablewrap"><table><thead><tr><th>Episode</th><th>Started by</th><th>Finished by</th></tr></thead><tbody>
+      ${w.episodes.map(e => `<tr><td>${esc(e.title.replace(d.grp + " ", ""))}</td><td class="small">${e.viewers.map(esc).join(", ")}</td><td class="small">${e.done.length ? e.done.map(esc).join(", ") : `<span class="muted">–</span>`}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <h2>Plays</h2>${h && h.ok ? historyTable(h.rows, { noTitle: true }) : ""}`}`;
 }
 
-// a title or person named anywhere in Dojo opens its page under Watching
-document.addEventListener("click", e => {
-  const t = e.target.closest("[data-wtitle],[data-lookinto]");
-  if (!t || (S.page === "watching" && !t.dataset.lookinto)) return;
-  e.preventDefault();
-  if (t.dataset.lookinto) { const words = debugWords(t.dataset.lookinto); if (words) runJob(`debug ${words} 168`); return; }
-  openTitle(t.dataset.wtitle, t.dataset.wvia);
-});
 // clicks inside Watching (called after each render)
 function bindWatching(el, load) {
   bindCharts(el);
-  el.querySelectorAll("[data-wview]").forEach(b => b.onclick = e => { e.preventDefault(); W.view = b.dataset.wview; window.scrollTo(0, 0); load(); });
+  // All plays: what's searched for is part of the address, so a reload or a copied link shows the same
+  const filter = f => {
+    Object.assign(W, { page: 1 }, f);
+    S.at = atPlays({ user: W.user, kind: W.kind, q: W.q, why: W.why, page: W.page > 1 ? W.page : "" });
+    history.replaceState(history.state, "", `#${S.at}`);
+    load();
+  };
+  el.querySelectorAll("[data-w]").forEach(b => b.onclick = () => { setPref("period.stats", b.dataset.w); pageWatching(); });
   el.querySelectorAll("[data-wmetric]").forEach(b => b.onclick = () => { W.metric = b.dataset.wmetric; load(); });
   el.querySelectorAll("[data-wtop]").forEach(b => b.onclick = () => { W.top = b.dataset.wtop; load(); });
   el.querySelectorAll("[data-wrank]").forEach(b => b.onclick = () => { W.rank = b.dataset.wrank; load(); });
-  el.querySelectorAll("[data-wperson]").forEach(b => b.onclick = e => { e.preventDefault(); W.from = W.view === "person" || W.view === "title" ? W.from : W.view; W.view = "person"; W.person = b.dataset.wperson; window.scrollTo(0, 0); load(); });
-  el.querySelectorAll("[data-wtitle]").forEach(b => b.onclick = e => { e.preventDefault(); W.from = W.view === "person" || W.view === "title" ? W.from : W.view; W.view = "title"; W.grp = b.dataset.wtitle; W.via = b.dataset.wvia; window.scrollTo(0, 0); load(); });
-  el.querySelectorAll("[data-whistory]").forEach(b => b.onclick = e => { e.preventDefault(); W.view = "history"; W.user = b.dataset.whistory; W.page = 1; load(); });
-  el.querySelectorAll("[data-hrow]").forEach(r => r.onclick = e => { if (e.target.closest("a")) return; const d = $(`[data-hdet="${r.dataset.hrow}"]`, r.closest("tbody")); d.hidden = !d.hidden; r.classList.toggle("open", !d.hidden); });
-  el.querySelectorAll("[data-hkind]").forEach(b => b.onclick = () => { W.kind = b.dataset.hkind; W.page = 1; load(); });
-  el.querySelectorAll("[data-hpage]").forEach(b => b.onclick = () => { W.page = +b.dataset.hpage; load(); });
-  const u = $("#huser", el); if (u) u.onchange = () => { W.user = u.value; W.page = 1; load(); };
-  const hw = $("#hwhy", el); if (hw) hw.onclick = () => { W.why = ""; W.page = 1; load(); };
+  // a play opens to its details: the whole row for a mouse, its last button for the keyboard
+  el.querySelectorAll("[data-hrow]").forEach(r => r.onclick = e => {
+    if (e.target.closest("a")) return;
+    const k = `play:${r.dataset.hrow}`, on = !S.open.delete(k);
+    if (on) S.open.add(k);
+    r.nextElementSibling.hidden = !on; r.classList.toggle("open", on); $("button", r).setAttribute("aria-expanded", on);
+  });
+  el.querySelectorAll("[data-hkind]").forEach(b => b.onclick = () => filter({ kind: b.dataset.hkind }));
+  el.querySelectorAll("[data-hpage]").forEach(b => b.onclick = () => { filter({ page: +b.dataset.hpage }); window.scrollTo(0, 0); });
+  const u = $("#huser", el); if (u) u.onchange = () => filter({ user: u.value });
+  const hw = $("#hwhy", el); if (hw) hw.onclick = () => filter({ why: "" });
+  const q = $("#hq", el); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => filter({ q: q.value }), 350); }; }
   el.querySelectorAll("[data-qdismiss]").forEach(b => b.onclick = async () => { b.disabled = true;
     const r = await api("/api/quality/dismiss", { method: "POST", body: { key: b.dataset.qdismiss, dismissed: b.dataset.on === "1" } }).catch(() => null);
     if (!r || !r.ok) { b.disabled = false; return toast((r && r.message) || "Couldn't save that. Try again.", "fail"); }
     load(); });
   el.querySelectorAll("[data-why]").forEach(r => r.onclick = r.onkeydown = e => { if (e.type === "keydown" && e.key !== "Enter") return;
-    W.view = "history"; W.why = r.dataset.why; W.user = ""; W.q = ""; W.kind = ""; W.page = 1; window.scrollTo(0, 0); load(); });
-  const q = $("#hq", el); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { W.q = q.value; W.page = 1; load().then(() => { const n = $("#hq"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }); }, 350); }; }
+    go(atPlays({ why: r.dataset.why })); });
+  el.querySelectorAll("[data-lookinto]").forEach(b => b.onclick = () => { const words = debugWords(b.dataset.lookinto); if (words) runJob(`debug ${words} 168`); });
 }
 
 // The library in a few lines: what it holds, does it play, what's missing, language, picture, upgrades
@@ -1322,7 +1402,7 @@ function pictureNote(Q, t) {
   return notes.length ? `<br>${notes.join("<br>")}` : "";
 }
 function libraryDetails(L, span) {
-  const t = list => list.map(x => `${src(x.link, esc(x.title))}${x.n > 1 ? ` <span class="meta">(${x.unit ? plural(x.n, x.unit) : x.n})</span>` : ""}`).join(" · ");
+  const t = titleList;
   const row = (label, value, detail, action = "") => `<div class="lrow"><div class="llabel">${label}</div>
       <div><div class="lvalue">${value}</div>${detail ? `<div class="ldetail">${detail}</div>` : ""}</div><div class="actions">${action}</div></div>`;
   const G = L.language, Q = L.picture;
@@ -1342,7 +1422,7 @@ function libraryDetails(L, span) {
 // ───────────────────────── settings (also the setup form)
 // pick lists: usenet providers (usenet.rexum.space, as used by AIOStreams) and Prowlarr's indexers
 const CAT = { providers: [], indexers: [] };
-async function loadCatalog() { if (!CAT.loaded) { Object.assign(CAT, await api("/api/catalog").catch(() => ({})), { loaded: true }); } }
+async function loadCatalog() { if (!CAT.providers.length) Object.assign(CAT, await api("/api/catalog").catch(() => ({}))); }
 const hostRoot = h => (h || "").toLowerCase().split(".").slice(-2).join(".");
 function providerFor(host) {
   host = (host || "").toLowerCase();
@@ -1614,7 +1694,7 @@ function bindForm(root) {
     if (t.dataset.test === "indexer") body = { url: v("url"), apikey: v("apikey"), apiPath: v("apiPath") };
     if (t.dataset.test === "iptv") body = { type: v("iptv_type"), url: v("iptv_url"), user: v("iptv_user"), password: v("iptv_pass") };
     if (t.dataset.test === "site") body = { host: v("host"), target: v("target") };
-    if (t.dataset.test === "domain") body = { domain: v("domain"), dojo_https: v("dojo_https") };
+    if (t.dataset.test === "domain") body = { domain: v("domain"), dojo_https: v("dojo_https"), reports: v("reports") };
     t.disabled = true; out.className = "result"; out.textContent = "Testing…";
     const r = await api(`/api/test/${t.dataset.test}`, { method: "POST", body }).catch(() => ({ ok: false }));
     t.disabled = false; out.className = `result ${r.ok ? "ok" : "fail"}`; out.textContent = r.message || (r.ok ? "Works" : "Didn't work");
@@ -1670,20 +1750,35 @@ const SGROUPS = [["Where shows come from", ["usenet", "indexers", "language", "s
   ["Reaching it", ["remote", "sites"]], ["For the people who watch", ["reports", "notify"]], ["The server", ["backup", "updates", "tz"]]];
 const SECTIONS = SGROUPS.flatMap(g => g[1]);
 async function pageSettings() {
-  const el = $("#page");
-  el.innerHTML = `<div class="sk-stack">${SECTIONS.map(() => sk(64)).join("")}</div>`;
-  const [s] = await Promise.all([api("/api/settings"), loadCatalog()]);
+  await draw(`<div class="sk-stack">${SECTIONS.map(() => sk(64)).join("")}</div>`, async () => {
+    const [s] = await Promise.all([api("/api/settings"), loadCatalog()]);
+    return s.ok === false ? null : { html: settingsPage(s), bind: bindSettings };
+  });
+}
+function settingsPage(s) {
   const f = settingsForm(s);
   const fold = k => `<details class="fold" id="sec-${k}" data-sec="${k}"><summary><div><h3>${f[k].title}</h3><div class="sum" data-sum="${k}"></div></div>
       <svg class="chev" aria-hidden="true"><use href="#i-chev"/></svg></summary><div class="fold-body">${leadP(f[k])}${f[k].body}</div></details>`;
-  el.innerHTML = `<div class="settings">
+  return `<div class="settings">
     <nav class="snav" aria-label="Settings sections">${SGROUPS.map(([g, ks]) => `<span class="sng">${g}</span>${ks.map(k => `<a href="#settings" data-go="${k}">${f[k].title}</a>`).join("")}`).join("")}<span class="sng">You</span><a href="#settings" data-go="account">Account</a></nav>
     <div><form id="sf" autocomplete="off">${SGROUPS.map(([g, ks]) => `<h2 class="sgroup">${g}</h2>${ks.map(fold).join("")}`).join("")}</form><h2 class="sgroup">You</h2>
-      <div class="fold static" id="sec-account"><div class="head"><div><h3>Account</h3><div class="sum">Signed in as ${esc(s.admin_user)} · to change the login, run <code>./bootstrap.sh reconfigure</code> on the server</div></div>
-        <button type="button" class="btn" id="logout2">Sign out</button></div></div>
+      <details class="fold" id="sec-account"><summary><div><h3>Account</h3><div class="sum">Signed in as ${esc(s.admin_user)}${(s.login_behind || []).length ? ` · <span class="meh">${esc(s.login_behind.join(" and "))} didn't take your new password</span>` : ""}</div></div>
+      <svg class="chev" aria-hidden="true"><use href="#i-chev"/></svg></summary><div class="fold-body">
+        <p class="lead-s">One login opens Dojo, Emby, Seerr, Sonarr, Radarr, Prowlarr, Bazarr${s.iptv ? ", AIOStreams and Dispatcharr" : " and AIOStreams"}. Change its password here and ninjarr sets it in all of them.</p>
+        ${(s.login_behind || []).length ? `<p class="lead-s"><b>${esc(s.login_behind.join(" and "))}</b> still ${s.login_behind.length === 1 ? "has" : "have"} the password from before. <button type="button" class="btn small" data-job="wire">Try again</button></p>` : ""}
+        <form id="pwform"><input type="text" autocomplete="username" value="${esc(s.admin_user)}" hidden>
+          <label class="field"><span>Current password</span><input type="password" id="pwold" data-typed autocomplete="current-password" required></label>
+          <div class="row"><label class="field"><span>New password</span><input type="password" id="pwnew" data-typed autocomplete="new-password" minlength="12" placeholder="12+ characters, no comma" required></label>
+          <label class="field"><span>New password again</span><input type="password" id="pwnew2" data-typed autocomplete="new-password" required></label></div>
+          <p class="small muted">Your other devices have to sign in to Dojo again. Emby may ask for the new password too, wherever you're signed in as ${esc(s.admin_user)}. The other people in Emby keep their passwords.</p>
+          <div class="actions"><button class="btn primary">Change password</button><button type="button" class="btn" id="logout2">Sign out</button></div>
+        </form></div></details>
     </div></div>
     <div class="savebar" id="savebar"><div class="inner"><span class="msg" id="smsg"></span>
       <button class="btn quiet" id="discard">Discard</button><button class="btn primary" id="save">Save and apply</button></div></div>`;
+}
+const passwordProblem = p => p.length < 12 || /[,']/.test(p) || p.trim() !== p ? "The password needs 12+ characters, no comma or apostrophe, and no space at either end." : "";
+function bindSettings(el) {
   const root = $("#sf");
   bindForm(root);
   const base = collect(root);
@@ -1700,6 +1795,15 @@ async function pageSettings() {
   root.addEventListener("input", update); root.addEventListener("change", update); update();
   bindPush($("#pushbox", root), update);
   $("#logout2").onclick = () => $("#logout").click();
+  $("#pwform").onsubmit = async e => {
+    e.preventDefault();
+    const pw = $("#pwnew").value, no = passwordProblem(pw) || (pw !== $("#pwnew2").value && "The two new passwords aren't the same.");
+    if (no) { toast(no, "fail"); return; }
+    const r = await api("/api/password", { method: "POST", body: { current: $("#pwold").value, new: pw } }).catch(() => ({ ok: false }));
+    if (!r.ok) { toast(r.message || "Couldn't reach Dojo. Try again in a moment.", "fail"); return; }
+    e.target.reset();
+    openJob(r.id, "Setting your new password in every app"); watchJobs();
+  };
   el.querySelectorAll("[data-go]").forEach(a => a.onclick = e => {
     e.preventDefault();
     const sec = $(`#sec-${a.dataset.go}`); if (sec.tagName === "DETAILS") sec.open = true;
@@ -1839,7 +1943,7 @@ function drivePanel(dr, auth) {
     ${dr.has_passphrase ? `<p class="note">Restoring a copy from Drive needs its passphrase. Keep it in your password manager: on a new machine it's the only way to open them.</p>` : ""}`;
 }
 
-function driveWire(dr, after = pageServer) {
+function driveWire(dr, after) {
   const c = $("#driveconnect"), again = $("#driveagain"), fin = $("#drivefinish"), off = $("#driveoff"), pass = $("#drivepass");
   const connect = async () => { const ok = await quietJob("drive-connect"); if (!ok) toast("Couldn't start Google's sign-in. See .ninjarr-backup.log on the machine.", "fail"); after(); };
   if (c) c.onclick = () => { c.disabled = true; c.textContent = "Starting…"; connect(); };
@@ -1852,7 +1956,7 @@ function driveWire(dr, after = pageServer) {
     fin.disabled = false;
     if (!d.ok) { toast(d.message || "That didn't work.", "fail"); return; }
     openJob(d.id, "Connecting Google Drive", () => after());
-    if (after === pageServer) watchJobs();
+    if ($("#jobpill")) watchJobs();
   };
   if (pass) pass.onclick = async () => {
     const d = await api("/api/drive/passphrase").catch(() => ({}));
@@ -1864,7 +1968,7 @@ function driveWire(dr, after = pageServer) {
         body: "New backups stay on this machine only. The copies already on Drive stay there, and the passphrase stays in ninjarr.env." }))) return;
     const ok = await quietJob("drive-off");
     toast(ok ? "Google Drive disconnected" : "Couldn't disconnect.", ok ? "ok" : "fail");
-    pageServer();
+    after();
   };
   document.querySelectorAll("[data-drive-restore]").forEach(x => x.onclick = async () => {
     if (await ask({ title: `Restore the backup from ${x.dataset.when}?`, ok: "Restore",
@@ -1875,17 +1979,16 @@ function driveWire(dr, after = pageServer) {
 
 // ───────────────────────── Server: is the machine fine and up to date?
 async function pageServer() {
-  const el = $("#page");
   $("#pact").innerHTML = `<button class="btn primary" id="backupnow">Back up now</button>`;
   $("#backupnow").onclick = () => runJob("backup");
-  el.innerHTML = `<div class="sk-stack">${sk(76)}${sk(30, "30%")}${sk(150)}${sk(120)}</div>`;
+  await draw(`<div class="sk-stack">${sk(76)}${sk(30, "30%")}${sk(150)}${sk(120)}</div>`, serverPage);
+}
+async function serverPage() {
   S.swin = pref("period.system", "24h") === "7d" ? "7d" : "24h";
   const [b, v, hr, sys, apps, T] = await Promise.all([api("/api/backups").catch(() => ({})), api(`/api/versions${S.recheck ? "?fresh=1" : ""}`).catch(() => ({})),
     api("/api/host").catch(() => ({})), api(`/api/system?window=${S.swin}`).catch(() => null), api("/api/apps").catch(() => null), collectTodos()]);
   S.recheck = false;
-  if (S.page !== "server") return;
   const h = hr && hr.host;
-  stamp();
   const size = n => n > 2 ** 20 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`;
   const upd = v.update_available;
   const images = Object.entries(v.images || {});
@@ -1896,8 +1999,8 @@ async function pageServer() {
   const addr = name => { const x = apps && apps.apps && apps.apps.find(a => a.name.toLowerCase() === name.toLowerCase()); return x ? `<a class="lk" href="${esc(lanUrl(x.port))}" target="_blank" rel="noopener">${esc(lanHost())}:${x.port}</a>${x.remote ? `<div><a class="lk small" href="${esc(x.remote)}" target="_blank" rel="noopener">${esc(x.remote.replace(/^https:\/\//, ""))}</a></div>` : ""}` : `<span class="muted">–</span>`; };
   const X = serverParts(sys, addr), appsTable = X ? X.apps + (apps && apps.user ? `<p class="note">Sign in to each app as <b>${esc(apps.user)}</b> with your ninjarr password.${apps.domain ? "" : " These addresses work at home; add a domain in Settings → Away from home to reach Emby and Seerr from outside."}</p>` : "") : "";
   const serverChecks = T.h && T.h.checks ? T.h.checks.filter(c => c.group === "Server") : [];
-  const checkRow = c => `<div class="item ${c.status}"><span class="mark" aria-label="${c.status}"></span><div><h3>${esc(c.label)}</h3>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>${fixButton(c.fix)}</div>`;
-  el.innerHTML = `
+  const checkRow = c => `<div class="item ${c.status}"><span class="mark" aria-label="${c.status}"></span><div><h3>${esc(c.label)}</h3>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div></div>`;      // what to do about it is above, under Needs you
+  const html = `
     <div class="card"><div><h3>ninjarr ${esc(v.ninjarr || "?")}${v.commit ? ` <span class="muted small" style="font-weight:400">${esc(v.commit)}</span>` : ""}</h3>
       <div class="small">${upd === true ? `<span class="good">A newer version is available</span>` : upd === false ? `<span class="muted">Up to date · </span><a href="#server" id="recheck" class="muted">check now</a>`
         : `<span class="muted">Couldn't check for updates · </span><a href="#server" id="recheck" class="muted">try again</a>`}</div></div>
@@ -1932,24 +2035,27 @@ async function pageServer() {
         <button class="btn plain" data-try="${esc(a.app)}" data-tag="${esc(a.newest)}">Try it</button></li>`).join("")}</ul>
       <p class="small muted" style="margin:10px 0 0">ninjarr moves to new versions in its own updates once they're tested. <b>Try it</b> doesn't wait: it saves the app's data, moves it to the new version and runs the full check — if anything fails, the old version and its data come back by themselves.</p></div>` : ""}
     <p class="note">Updating makes a backup first, then moves ninjarr and every app to the versions tested together for the new release.</p>
-    ${images.length ? `<details class="versions"><summary>App versions in use (${images.length} apps, all tested together)</summary>
+    ${images.length ? `<details class="versions" id="appversions"><summary>App versions in use (${images.length} apps, all tested together)</summary>
       <div class="tablewrap"><table><tbody>${images.map(([k, t]) => `<tr><td>${esc(k)}</td><td class="tag">${esc(t)}</td></tr>`).join("")}</tbody></table></div></details>` : ""}
 
 `)}
     ${fold("system.maintenance", "Tools", "re-apply settings, full check, look into a title, restart", `<div class="panel" style="margin-top:12px">
       <div class="task"><div><h3>Re-apply all settings</h3><p>Writes your ninjarr settings into every app again. Safe to run any time; it fixes most problems caused by a setting changed by hand inside an app.</p></div><div class="actions"><button class="btn" data-job="wire">Re-apply</button></div></div>
       <div class="task"><div><h3>Run the full check</h3><p>Tests every app and the connections between them, and shows the log. The same as <code>./bootstrap.sh doctor</code> on the server.</p></div><div class="actions"><button class="btn" data-job="doctor">Run</button></div></div>
-      <div class="task"><div><h3>Look into one movie or episode</h3><p>Gathers what every app logged about it (Sonarr, Radarr, AIOStreams, Emby, Bazarr and ninjarr's own checks) into one report, with passwords, keys and addresses blanked out. Copy it into a bug report or a chat. The same as <code>./bootstrap.sh debug</code> on the server.</p>
-        <div class="debugask"><input type="text" id="debugtitle" maxlength="100" placeholder="Show S01E02, or a movie's name" aria-label="Movie or episode">
-        <select id="debughours" aria-label="How far back"><option value="24">last 24 hours</option><option value="72">last 3 days</option><option value="168">last 7 days</option></select></div></div>
+      <div class="task"><div><h3>Look into one movie or episode</h3><p>Gathers what every app logged about it (Sonarr, Radarr, AIOStreams, Emby, Bazarr and ninjarr's own checks) into one report, with names, passwords, keys and addresses blanked out. Copy it into a bug report or a chat. The same as <code>./bootstrap.sh debug</code> on the server.</p>
+        <div class="debugask"><input type="text" id="debugtitle" data-typed maxlength="100" placeholder="Show S01E02, or a movie's name" aria-label="Movie or episode">
+        <select id="debughours" data-typed aria-label="How far back"><option value="24">last 24 hours</option><option value="72">last 3 days</option><option value="168">last 7 days</option></select></div></div>
         <div class="actions"><button class="btn" id="debuggo">Look into it</button></div></div>
       <div class="task"><div><h3>Restart the server</h3><p>Turns the whole server off and on again, like a reboot. Everything stops for about a minute, including anything playing, then the apps and Dojo come back by themselves. Try it when the server seems slow or stuck.</p></div><div class="actions"><button class="btn" data-job="reboot">Restart</button></div></div>
     </div>`)}
     ${fold("system.server", "The machine", h ? `${esc(h.os)} · ${serverChecks.filter(c => c.status !== "ok").length ? `${plural(serverChecks.filter(c => c.status !== "ok").length, "check")} need${serverChecks.filter(c => c.status !== "ok").length === 1 ? "s" : ""} a look` : "all checks pass"}` : "the machine ninjarr runs on", `${machineCard(h)}
       ${serverChecks.length ? `<div class="checks" style="margin-top:12px">${serverChecks.map(checkRow).join("")}</div>` : ""}${X ? X.note : ""}`)}
     </div>`;
-  el.querySelectorAll("[data-sw]").forEach(x => x.onclick = () => { setPref("period.system", x.dataset.sw); pageServer(); });
-  el.querySelectorAll("[data-goto]").forEach(x => x.onclick = e => { e.preventDefault(); go(x.dataset.goto); });
+  return { html, bind(el, reload) { bindServer(el, reload, dr); } };
+}
+function bindServer(el, reload, dr) {
+  bindActions(el, reload);
+  el.querySelectorAll("[data-sw]").forEach(x => x.onclick = () => { setPref("period.system", x.dataset.sw); reload(); });
   bindCharts(el);
   const dbg = el.querySelector("#debuggo");
   if (dbg) {
@@ -1962,15 +2068,7 @@ async function pageServer() {
     dbg.onclick = goDebug;
     el.querySelector("#debugtitle").onkeydown = e => { if (e.key === "Enter") goDebug(); };
   }
-  el.querySelectorAll("[data-job]").forEach(x => x.onclick = async () => {
-    if (x.dataset.job === "update" && upd === true && v.news) {
-      const n = v.news, to = n.version && n.version !== v.ninjarr ? ` to ${n.version}` : "";
-      if (!(await ask({ title: `Update ninjarr${to}?`, ok: "Update",
-          body: `${plural(n.changes.length, "change")}${n.apps.length ? `, ${plural(n.apps.length, "app")} on a new version` : ""}. A backup is made first, so you can go back with Restore. Streams stop for a minute or two while the apps restart.` }))) return;
-    }
-    runJob(x.dataset.job);
-  });
-  const re = $("#recheck"); if (re) re.onclick = e => { e.preventDefault(); S.recheck = true; pageServer(); };
+  const re = $("#recheck"); if (re) re.onclick = e => { e.preventDefault(); S.recheck = true; reload(); };
   el.querySelectorAll("[data-try]").forEach(x => x.onclick = async () => {
     const name = APPNAME[x.dataset.try] || x.dataset.try;
     if (!(await ask({ title: `Try ${name} ${x.dataset.tag}?`, ok: "Try it",
@@ -1983,13 +2081,13 @@ async function pageServer() {
         body: `${name} returns to ${x.dataset.from} with its data from before the try. Anything that changed in ${name} since then is lost; the other apps keep everything.` }))) return;
     runJob(`revert-version ${x.dataset.revert}`);
   });
-  driveWire(dr);
+  driveWire(dr, reload);
   el.querySelectorAll("[data-delete]").forEach(x => x.onclick = async () => {
     if (!(await ask({ title: `Delete the backup from ${x.dataset.when}?`, ok: "Delete", body: `It can't be brought back${dr && dr.count ? ", and its copy on Google Drive goes too" : ""}. Your other backups and the running stack stay as they are.` }))) return;
     x.disabled = true;
     const ok = await quietJob(`delete-backup ${x.dataset.delete}`);
     toast(ok ? "Backup deleted" : "Couldn't delete that backup.", ok ? "ok" : "fail");
-    pageServer();
+    reload();
   });
   el.querySelectorAll("[data-restore]").forEach(x => x.onclick = async () => {
     if (await ask({ title: `Restore the backup from ${x.dataset.when}?`, ok: "Restore",
@@ -2009,13 +2107,18 @@ function machineCard(h) {
 
       <div class="small" style="margin-top:6px">${h.auto ? `<span class="good">Security updates install automatically</span> · ${last}` : `<span class="meh">Security updates aren't automatic yet</span>`}</div>
       ${h.reboot_required ? `<div class="small meh" style="margin-top:4px">A restart finishes a security update${h.reboot_packages.length ? ` (${esc(h.reboot_packages.join(", "))})` : ""}${h.auto_reboot ? ", tonight at 04:45" : ""}.</div>` : ""}</div>
-    ${h.reboot_required ? `<button class="btn primary" data-job="reboot">Restart now</button>` : h.auto ? "" : `<button class="btn" data-job="update">Set up</button>`}</div>`;
+    ${h.auto ? "" : `<button class="btn" data-job="update">Set up</button>`}</div>`;
 }
 
 // ───────────────────────── first-run setup
 const STEPS = [["login", "Login"], ["usenet", "Usenet"], ["indexers", "Indexers"], ["language", "Language"], ["extras", "Extras"], ["build", "Build"]];
+// A reload in the middle of setup keeps the answers in this tab, but never a password, key or address that holds one
+const SECRETS = /^(admin_password|password|apikey|opensubtitles_pass|iptv_pass|iptv_url|iptv_epg_url|discord_webhook)$/;
+const keepAnswers = c => { try { sessionStorage.setItem("setup", JSON.stringify(c, (k, v) => SECRETS.test(k) ? undefined : v)); } catch (_) {} };
+const keptAnswers = () => { try { return JSON.parse(sessionStorage.getItem("setup")); } catch (_) { return null; } };
 async function setupWizard() {
   const [s] = await Promise.all([api("/api/settings"), loadCatalog()]);
+  const kept = keptAnswers(); Object.assign(s, kept);
   const f = settingsForm(s);
   const bodies = { login: plainSection(f.login), usenet: plainSection(f.usenet), indexers: plainSection(f.indexers), language: plainSection(f.language),
     extras: plainSection(f.subtitles) + plainSection(f.livetv) + plainSection(f.remote), build: `<section class="section"><h2>Ready to build</h2>
@@ -2024,6 +2127,7 @@ async function setupWizard() {
   document.title = "Set up ninjarr · Dojo";
   app.innerHTML = `<div class="setupwrap">${brand()}<h1>Set up ninjarr</h1>
     <p class="lead">Six short steps. Test each login as you go; nothing is applied until you build.</p>
+    ${kept ? `<p class="small">Your answers from before the reload are still here. Type the passwords and keys again.</p>` : ""}
     <p class="small muted fromdrive">Moving to a new machine? <a href="#" id="fromdrive">Restore a backup from Google Drive</a> instead.</p>
     <div class="steps">${STEPS.map(([id, n], i) => `<span data-s="${id}">${i + 1}. ${n}</span>`).join("")}</div>
     <form id="wf">${STEPS.map(([id]) => `<div data-step="${id}" class="hidden">${bodies[id]}</div>`).join("")}</form>
@@ -2031,14 +2135,24 @@ async function setupWizard() {
   const root = $("#wf");
   bindForm(root);
   if (!s.indexers.length) $("#indexers", root).insertAdjacentHTML("beforeend", indexerEntry({}));
+  root.addEventListener("input", () => keepAnswers(collect(root)));
+  root.addEventListener("change", () => keepAnswers(collect(root)));
   let i = 0;
   const check = id => {
     const v = n => ($(`[name=${n}]`, root) || {}).value || "";
     if (id === "login") {
       if (!/^[A-Za-z0-9._-]+$/.test(v("admin_user"))) return "The username can have letters, digits, dot, dash and underscore.";
-      const p = v("admin_password"); if (p.length < 12 || p.includes(",") || p.includes("'") || p.trim() !== p) return "The password needs 12+ characters, no comma or apostrophe, and no space at either end.";
+      const no = passwordProblem(v("admin_password")); if (no) return no;
     }
     if (id === "usenet" && !root.querySelector("[data-provider] [name=host]").value.trim()) return "Add your usenet provider's server.";
+    // a secret that's missing: open its entry and put the cursor there
+    const missing = (list, name) => { const e = [...root.querySelectorAll(list)].find(e => name(e) && !$("[type=password]", e).value);
+      if (e) { e.open = true; $("[type=password]", e).focus(); } return e && name(e); };
+    const val = (e, n) => $(`[name=${n}]`, e).value.trim();
+    const pass = id === "usenet" && missing("[data-provider]", e => val(e, "username") && val(e, "host"));
+    if (pass) return `Type the password for ${pass}.`;
+    const key = id === "indexers" && kept && missing("[data-indexer]", e => val(e, "url") && (val(e, "name") || val(e, "url")));
+    if (key) return `Type the API key for ${key} again.`;
     return "";
   };
   const show = () => {
@@ -2063,6 +2177,7 @@ async function setupWizard() {
     $("#build").disabled = true; $("#berr").textContent = "";
     const r = await api("/api/settings", { method: "POST", body: collect(root) });
     if (!r.ok) { $("#berr").textContent = r.message; $("#build").disabled = false; return; }
+    sessionStorage.removeItem("setup");
     openJob(r.id, "Building your stack", st => {
       $("#build").disabled = false;
       if (st === "ok") {
