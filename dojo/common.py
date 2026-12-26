@@ -1,5 +1,6 @@
 """What every part of Dojo shares: where ninjarr's files are, ninjarr.env, the host's status file,
 calls to the apps, the health-check row, a small cache, and the backups Dojo can see."""
+import contextvars
 import json
 import os
 import re
@@ -113,14 +114,21 @@ def host_status():
         return None
     # Written before the VM last started (the host refreshes it a few seconds after boot): any restart
     # it asked for has happened, since what asks for one lives in /run, which a restart empties.
-    try:
-        with open("/proc/uptime") as f:          # the VM's, also inside a container
-            booted = time.time() - float(f.read().split()[0])
-        if isinstance(hs, dict) and hs.get("written", booted) < booted:
-            hs.update(reboot_required=False, reboot_packages=[])
-    except (OSError, ValueError, TypeError):
-        pass
+    if not isinstance(hs, dict):
+        return None
+    booted = time.time() - uptime()
+    if hs.get("written", booted) < booted:
+        hs.update(reboot_required=False, reboot_packages=[])
     return hs
+
+
+def uptime():
+    """Seconds since the VM started (the VM's own, also inside a container)."""
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError):
+        return 1e9
 
 
 def key_for(name, env):
@@ -143,12 +151,31 @@ def call(name, path, env, method="GET", **kw):
     return requests.request(method, APPS[name] + path, headers=key_for(name, env), timeout=kw.pop("timeout", T), **kw)
 
 
+# The apps that didn't answer while something was being worked out: an empty list from an app that is
+# down isn't "nothing there". cached() starts the note, no_answer() adds to it, silent_apps() reads it.
+_silent = contextvars.ContextVar("silent", default=None)
+
+
+def no_answer(name):
+    seen = _silent.get()
+    if seen is not None:
+        seen.add(name)
+
+
+def silent_apps():
+    return sorted(_silent.get() or ())
+
+
 def get_json(name, path, env, default=None):
     try:
         r = call(name, path, env)
-        return r.json() if r.ok else default
+        if r.ok:
+            return r.json()
+        if r.status_code != 404:      # 404 is an answer: there's no such thing there
+            no_answer(name)
     except (requests.RequestException, ValueError):
-        return default
+        no_answer(name)
+    return default
 
 
 # Independent calls to the apps run side by side, so a page waits for the slowest call, not for all
@@ -158,7 +185,7 @@ _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="fetch")
 
 def parallel(jobs):
     """{key: fn} → {key: fn()}, run at once."""
-    futures = {k: _pool.submit(fn) for k, fn in jobs.items()}
+    futures = {k: _pool.submit(contextvars.copy_context().run, fn) for k, fn in jobs.items()}
     return {k: f.result() for k, f in futures.items()}
 
 
@@ -250,23 +277,42 @@ def drive_state(env):
             "has_passphrase": bool(env.get("DRIVE_PASSPHRASE")), "files": out}
 
 
-_cache = {}
+_cache = {}      # key: (when, value, the apps that didn't answer)
 
 
 _cache_locks, _cache_guard = {}, threading.Lock()
 
 
-def cached(key, ttl, fn):
+RETRY = 10   # seconds an answer is kept when an app it needs didn't answer: just long enough not to ask twice at once
+
+
+def _hit(key, ttl):
     hit = _cache.get(key)
-    if hit and time.time() - hit[0] < ttl:
+    if hit and time.time() - hit[0] < (min(ttl, RETRY) if hit[2] else ttl):
+        for name in hit[2]:
+            no_answer(name)           # whatever is built on this answer is incomplete too
+        return hit
+    return None
+
+
+def cached(key, ttl, fn):
+    hit = _hit(key, ttl)
+    if hit:
         return hit[1]
     # several pages asking at once: one works it out, the others wait for its answer
     with _cache_guard:
         lock = _cache_locks.setdefault(key, threading.Lock())
     with lock:
-        hit = _cache.get(key)
-        if hit and time.time() - hit[0] < ttl:
+        hit = _hit(key, ttl)
+        if hit:
             return hit[1]
-        val = fn()
-        _cache[key] = (time.time(), val)
+        seen = set()
+        token = _silent.set(seen)
+        try:
+            val = fn()
+        finally:
+            _silent.reset(token)
+        for name in seen:
+            no_answer(name)
+        _cache[key] = (time.time(), val, frozenset(seen))
         return val

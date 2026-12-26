@@ -30,8 +30,8 @@ import history
 import push
 from common import (APPS, BACKUP_NAME, DATA, DOJO_STATE, DRIVE_NAME, ENV_LINE, JOBS, ROOT, SERVICES, STATE, T, _cache,
                     backup_path, cached, call, drive_files, drive_json, drive_state, env_read, env_write, get_json,
-                    check, host_status, key_for, list_backups, parallel, player_key, quality_dismissed, set_quality_dismissed,
-                    setup_mode)
+                    check, host_status, key_for, list_backups, no_answer, parallel, player_key, quality_dismissed,
+                    set_quality_dismissed, setup_mode, silent_apps)
 from health import cutcheck_entries, health_checks, library_check, namefix_entries, shared_health, stuck_imports, viewer_reports
 from stack import _core, compute_stack, is_play, src_link, ts
 import story
@@ -101,10 +101,28 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict"
 _failures = {}
 
 
+def same(a, b):
+    """Compares two secrets without giving away how much matched; any characters, umlauts included."""
+    return hmac.compare_digest(str(a).encode(), str(b).encode())
+
+
+def login_mark(env):
+    """What a sign-in is tied to: change the login and every sign-in made with the old one ends."""
+    login = f"{env.get('ADMIN_USER', '')}\0{env.get('ADMIN_PASSWORD', '')}"
+    return hmac.new(app.secret_key.encode(), login.encode(), "sha256").hexdigest()
+
+
+def sign_in(env):
+    session.permanent = True
+    session["user"] = env["ADMIN_USER"]
+    session["login"] = login_mark(env)
+
+
 def authed():
-    if setup_mode():
+    env = env_read()
+    if setup_mode(env):
         return session.get("setup") is True
-    return session.get("user") == env_read().get("ADMIN_USER") and session.get("user") is not None
+    return bool(session.get("user")) and session["user"] == env.get("ADMIN_USER") and same(session.get("login", ""), login_mark(env))
 
 
 @app.before_request
@@ -239,16 +257,15 @@ def api_login():
     if setup_mode(env):
         code_file = STATE / "setup-code"
         code = code_file.read_text().strip() if code_file.exists() else ""
-        ok = bool(code) and hmac.compare_digest(str(body.get("code", "")).strip(), code)
+        ok = bool(code) and same(str(body.get("code", "")).strip(), code)
         if ok:
             session.permanent = True
             session["setup"] = True
     else:
         u, p = str(body.get("user", "")), str(body.get("password", ""))
-        ok = hmac.compare_digest(u, env.get("ADMIN_USER", "\0")) and hmac.compare_digest(p, env.get("ADMIN_PASSWORD", "\0"))
+        ok = same(u, env.get("ADMIN_USER", "\0")) and same(p, env.get("ADMIN_PASSWORD", "\0"))
         if ok:
-            session.permanent = True
-            session["user"] = u
+            sign_in(env)
     if not ok:
         f = _failures.setdefault(ip, {"n": 0, "last": 0, "until": 0})
         f["n"] += 1
@@ -1037,7 +1054,7 @@ def api_drive_code():
         return jsonify(ok=False, message="Google says access wasn't allowed. Press Connect and allow it."), 400
     if not code or not re.fullmatch(r"[A-Za-z0-9/_.-]{10,512}", code):
         return jsonify(ok=False, message="That's not the address from after the sign-in. It starts with http://127.0.0.1:53682/ and has code= in it."), 400
-    if not hmac.compare_digest(state, str(a.get("state", ""))):
+    if not same(state, a.get("state", "")):
         return jsonify(ok=False, message="That address is from an older sign-in. Use the newest link above."), 400
     DOJO_STATE.mkdir(parents=True, exist_ok=True)
     tmp = DOJO_STATE / ".drive-code"
@@ -1277,24 +1294,24 @@ _aio = {"s": None}
 def aio_get(path, env):
     """AIOStreams' dashboard API with the ninjarr login (the same as AIOStreams' admin login)."""
     for _ in range(2):
-        if _aio["s"] is None:
-            sess = requests.Session()
-            try:
+        try:
+            if _aio["s"] is None:
+                sess = requests.Session()
                 r = sess.post(APPS["aiostreams"] + "/api/v1/auth/login", timeout=T,
                               json={"username": env.get("ADMIN_USER", ""), "password": env.get("ADMIN_PASSWORD", "")})
                 if not r.ok:
-                    return None
-            except requests.RequestException:
-                return None
-            _aio["s"] = sess
-        try:
+                    break
+                _aio["s"] = sess
             r = _aio["s"].get(APPS["aiostreams"] + "/api/v1/dashboard" + path, timeout=T, allow_redirects=False)
             if r.status_code in (401, 302, 403):
                 _aio["s"] = None
                 continue
-            return (r.json() or {}).get("data") if r.ok else None
+            if r.ok:
+                return (r.json() or {}).get("data")
         except (requests.RequestException, ValueError):
-            return None
+            pass
+        break
+    no_answer("aiostreams")
     return None
 
 
@@ -1843,7 +1860,7 @@ def describe_hook(src, b):
 @app.post("/hook/<src>")
 def hook(src):
     token = hook_token()
-    if src not in ("sonarr", "radarr", "seerr") or not token or not hmac.compare_digest(request.args.get("t", ""), token):
+    if src not in ("sonarr", "radarr", "seerr") or not token or not same(request.args.get("t", ""), token):
         abort(403)
     b = request.get_json(silent=True) or {}
     if (b.get("eventType") or b.get("type")) not in ("Test", "TEST_NOTIFICATION"):
@@ -1941,6 +1958,7 @@ def collect_stack(env, window):
     raw["aio_stats"] = aio_get(f"/usenet/stats?window={window}", env) or {}
     raw["library"] = cached("library", 600, lambda: collect_library(env))
     raw["language"] = preferred_language(env)
+    raw["no_answer"] = silent_apps()
     return raw
 
 
@@ -1984,7 +2002,8 @@ def picture_of(f):
 
 
 def collect_library(env):
-    """The library as Sonarr, Radarr and AIOStreams see it — refreshed every 10 minutes."""
+    """The library as Sonarr, Radarr and AIOStreams see it — refreshed every 10 minutes (at once
+    when one of them didn't answer)."""
     files = []
     profiles = {}
     lang = preferred_language(env)

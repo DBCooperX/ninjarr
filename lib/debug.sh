@@ -13,8 +13,9 @@
 #   an import waits) and history, the logs of AIOStreams, Sonarr, Radarr, Prowlarr and Bazarr (no
 #   stack-trace lines), Emby's server log and which ffmpeg logs name it (converted or repackaged),
 #   and ninjarr's own records (playback watcher, full reads, broken names, viewer reports, jobs).
-# Reads only; changes nothing. Keys, passwords, user names, the domain, mail addresses and public
-# IP addresses are blanked out, so the report is safe to paste. It's also kept in .ninjarr-debug.txt.
+# Reads only; changes nothing. Keys, passwords, the domain, mail addresses, public IP addresses (IPv4
+# and IPv6) and the names of the people who watch and of their devices are blanked out, so the report
+# is safe to paste. It's also kept in .ninjarr-debug.txt.
 # A viewer's report (lib/reports.sh) gets the same, for the last 72 hours: Dojo → Library →
 # "Copy details" on that report. The viewer never sees it.
 
@@ -129,16 +130,49 @@ dbg_secrets() {
   done | awk 'length($0) >= 5' | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2- | uniq
 }
 
-# dbg_scrub — stdin to stdout with the secrets, mail addresses, public IPs and api keys blanked
+# dbg_people — the names of everyone who watches and of their devices, one per line, longest first,
+# from Emby, Seerr and the viewers' reports. Fails when Emby didn't answer. A device that only carries
+# its make ("Chrome Android", "Samsung Smart TV") says nothing about anyone and helps, so it stays.
+dbg_people() {
+  local users devices rc=0 h="X-Emby-Token: ${EMBY_API_KEY:-}" base=${EMBY:-http://localhost:8096/emby}
+  users=$(curl -sSf --max-time 20 -H "$h" "$base/Users" 2>/dev/null) || rc=1
+  devices=$(curl -sSf --max-time 20 -H "$h" "$base/Devices" 2>/dev/null) || rc=1
+  {
+    jq -r '.[]? | .Name // empty' <<<"$users" 2>/dev/null
+    jq -r '.Items[]? | (.LastUserName // empty), (.Name // empty), (.CustomName // empty)' <<<"$devices" 2>/dev/null
+    if [[ -f "${NINJARR_DATA:-}/appdata/seerr/settings.json" ]]; then
+      curl -sSf --max-time 20 -H "X-Api-Key: $(jq -r '.main.apiKey // ""' "$NINJARR_DATA/appdata/seerr/settings.json" 2>/dev/null)" \
+        "http://localhost:5055/api/v1/user?take=200" 2>/dev/null \
+        | jq -r '.results[]? | (.displayName, .username, .jellyfinUsername) // empty' 2>/dev/null
+    fi
+    [[ ! -d "$ROOT/.state/reports/out" ]] || find "$ROOT/.state/reports/out" -name '*.json' -exec jq -r '.name // empty' {} + 2>/dev/null
+  } | awk '
+    BEGIN { n = split("chrome firefox safari edge opera browser web android ios ipados iphone ipad windows mac macos macbook linux tv smart samsung lg sony philips panasonic hisense tcl xiaomi apple roku fire firetv stick shield nvidia google chromecast tablet phone mobile emby kodi client app dlna infuse pc desktop laptop", w, " "); for (i = 1; i <= n; i++) plain[w[i]] = 1 }
+    length($0) >= 3 {
+      own = 0; m = split(tolower($0), p, /[^a-z0-9]+/)
+      for (i = 1; i <= m; i++) if (p[i] != "" && p[i] !~ /^[0-9]+$/ && !(p[i] in plain)) own = 1
+      if (own) print length($0) "\t" $0
+    }' | sort -u | sort -rn | cut -f2-
+  return $rc
+}
+
+# dbg_scrub [PEOPLE] — stdin to stdout with the secrets, the names in the file PEOPLE (dbg_people),
+# mail addresses, public IPs and api keys blanked
 dbg_scrub() {
-  local script="" s
+  local script="" s a b
   while IFS= read -r s; do
     s=$(sed 's/[][\.*^$/&()+?{}|]/\\&/g' <<<"$s")
     script+="s/$s/<hidden>/g;"
   done < <(dbg_secrets)
+  while IFS= read -r s; do
+    a=""; b=""; [[ "$s" == [A-Za-z0-9]* ]] && a='\b'; [[ "$s" == *[A-Za-z0-9] ]] && b='\b'
+    s=$(sed 's/[][\.*^$/&()+?{}|]/\\&/g' <<<"$s")
+    script+="s/$a$s$b/<person>/gI;"
+  done < <([[ -z "${1:-}" ]] || cat "$1")
   sed -E "${script}"'
     s/([Aa]pi[_-]?[Kk]ey|[Tt]oken|[Pp]ass(word)?)(["'\'' ]*[:=]["'\'' ]*)[A-Za-z0-9._~+\/-]{6,}/\1\3<hidden>/g
-    s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<mail>/g' \
+    s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<mail>/g
+    s/(^|[^0-9A-Za-z:])[23][0-9A-Fa-f]{3}(:[0-9A-Fa-f]{0,4}){2,7}/\1<ip>/g' \
   | awk '{
       out = ""; s = $0
       while (match(s, /[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)) {
@@ -186,7 +220,9 @@ dbg_arr() {
 
 # debug_collect TEXT HOURS — the report on stdout, cleaned (also used for viewers' reports)
 debug_collect() {
-  local term=$1 hours=$2 pat since dir f c n aka=()
+  local term=$1 hours=$2 pat since dir f c n aka=() people sure=1
+  people=$(mktemp) || return 1
+  dbg_people >"$people" 2>/dev/null || sure=0
   while IFS= read -r n; do aka+=("$n"); done < <(dbg_names "$term" 2>/dev/null | head -n 12)
   pat=$(dbg_patterns "$term" "${aka[@]}"); since="${hours}h"
   {
@@ -198,6 +234,7 @@ debug_collect() {
     else
       printf 'Also looked for: (no other name found in Sonarr, Radarr, Emby or the library)\n'
     fi
+    (( sure )) || printf "! Emby didn't answer, so viewers' names may still be in here: look through it before you paste it.\n"
 
     dbg_head "Library (links named like it, where they play from)"
     for dir in "$NINJARR_DATA/library/tv" "$NINJARR_DATA/library/movies"; do
@@ -264,7 +301,8 @@ debug_collect() {
       done | dbg_show
     fi
     printf '\n(end of report)\n'
-  } 2>&1 | dbg_scrub
+  } 2>&1 | dbg_scrub "$people"
+  rm -f "$people"
 }
 
 debug_title() { # debug_title TEXT [HOURS]

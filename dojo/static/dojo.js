@@ -47,6 +47,7 @@ function ask({ title, body, ok = "OK" }) {
 const sk = (h, w = "100%") => `<div class="sk" style="height:${h}px;width:${w}"></div>`;
 const info = text => `<button type="button" class="info" data-info aria-expanded="false" aria-label="More about this">i</button></p><p class="hint hidden">${text}`;
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const andList = l => l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
 function when(ts) {
   const x = new Date(ts * 1000), n = new Date(), y = new Date(n); y.setDate(n.getDate() - 1);
   const t = x.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -383,7 +384,9 @@ function shelf(items) {
 const TODO_PAGE = { Server: "server" };
 async function collectTodos() {
   const [h, home, fc, v] = await Promise.all([api("/api/health"), api("/api/home"), api("/api/filecheck"), api("/api/versions")]
-    .map(p => p.catch(() => null)));
+    .map(p => p.then(d => d.ok === false ? null : d).catch(() => null)));
+  // what couldn't be looked at just now: without it, "all good" would be a guess
+  const unseen = [[h, "your apps"], [home, "stuck imports"], [fc, "damaged copies", "viewer reports"], [v, "updates"]].filter(([d]) => !d).flatMap(([, ...n]) => n);
   const out = [];
   const stuck = ((home && home.stuck) || []).filter(r => importInfo(r).st !== "ok");
   for (const r of stuck) {
@@ -429,7 +432,7 @@ async function collectTodos() {
   }
   // fails first, then what waits on a click, then the rest
   out.sort((a, b) => (b.tone === "fail") - (a.tone === "fail"));
-  S.todo = { at: Date.now(), list: out, h, home, fc, v };
+  S.todo = { at: Date.now(), list: out, h, home, fc, v, unseen };
   setBadges(out);
   return S.todo;
 }
@@ -490,39 +493,41 @@ async function pageHome() {
   el.innerHTML = `<div class="sk-stack">${sk(70, "50%")}${sk(160)}${sk(24, "24%")}${sk(110)}</div>`;
   const load = async () => {
     const [T, st] = await Promise.all([collectTodos(), api("/api/stack?window=7d").catch(() => null)]);
-    const d = T.h, a = await api("/api/apps").catch(() => null);
+    const checks = (T.h && T.h.checks) || [], a = await api("/api/apps").catch(() => null);
     if (S.page !== "home") return;      // left Home while the apps were answering
-    if (!d || !d.checks) { el.innerHTML = `<div class="empty"><h3>Can't run the health checks</h3><p>Dojo couldn't check your apps just now. It tries again in 30 seconds.</p></div>`; return; }
     stamp();
     const home = T.home || {}, now = home.now || [], wk = home.week || {};
     const todo = T.list, fails = todo.filter(t => t.tone === "fail");
-    const status = !todo.length
+    const unseen = T.unseen.length ? `Couldn't check ${andList(T.unseen)} just now; Dojo tries again by itself.` : "";
+    const status = !todo.length && unseen
+      ? `<div class="status"><span class="todomark" aria-hidden="true">?</span><div><p class="big">Couldn't check everything</p><p class="sub">${unseen}${checks.length ? " Nothing else needs you." : ""}</p></div></div>`
+      : !todo.length
       ? `<div class="status"><span class="okmark" aria-hidden="true">✓</span><div><p class="big">All good</p><p class="sub">Nothing needs you.${now.length ? "" : " Nobody is watching right now."}</p></div></div>`
       : `<div class="status"><span class="todomark ${fails.length ? "fail" : ""}" aria-hidden="true">${todo.length}</span><div><p class="big">${todo.length === 1 ? "1 thing needs you" : `${todo.length} things need you`}</p>
-          <p class="sub">${fails.length ? "Something is broken: it's at the top." : "Everything else works."}${now.length ? "" : " Nobody is watching right now."}</p></div></div>`;
+          <p class="sub">${[fails.length ? "Something is broken: it's at the top." : unseen ? "" : "Everything else works.", unseen].filter(Boolean).join(" ")}${now.length ? "" : " Nobody is watching right now."}</p></div></div>`;
     // this week: what was watched, what ninjarr fixed by itself, what arrived
     const fixed = T.fc ? (T.fc.events || []).filter(e => e.state === "replaced" && e.by !== "you" && Date.now() / 1000 - e.at < 7 * 86400).length
       + ((T.fc.aio && T.fc.aio.repairs) || []).filter(r => r.state === "done" && Date.now() / 1000 - (r.at || 0) < 7 * 86400).length : null;
-    const arrived = st && st.flow ? st.flow.imports : null;
+    const arrived = st && st.flow && !st.no_answer.some(x => x === "Sonarr" || x === "Radarr") ? st.flow.imports : null;
     const recap = `<div class="recap">
         <div><b>${wk.hours != null ? hrs(wk.hours) : "–"}</b><span>watched${wk.viewers ? ` by ${plural(wk.viewers, "person", "people")}` : ""}</span></div>
         <div><b>${fixed ?? "–"}</b><span>damaged ${fixed === 1 ? "copy" : "copies"} replaced by ${fixed === 1 ? "itself" : "themselves"}</span></div>
         <div><b>${arrived ?? "–"}</b><span>new episodes and films arrived</span></div></div>`;
     // the chain, one line: tap a step for its checks, or see them all
-    const by = k => d.checks.find(c => c.label === k || `${c.group}/${c.label}` === k);
+    const by = k => checks.find(c => c.label === k || `${c.group}/${c.label}` === k);
     const steps = CHAIN.map(([what, who, keys, extra]) => {
       if (extra && extra.iptv && a && a.iptv) keys = keys.concat(extra.iptv[1]);
       const cs = keys.map(by).filter(Boolean), s = cs.some(c => c.status === "fail") ? "fail" : cs.some(c => c.status === "warn") ? "warn" : "ok";
       return { what, who, s, cs };
     });
-    const bad = d.checks.filter(c => c.status === "fail" || c.status === "warn").length;
+    const bad = checks.filter(c => c.status === "fail" || c.status === "warn").length;
     const row = c => `<div class="item ${c.status}"><span class="mark" aria-label="${c.status}"></span>
           <div><h3>${esc(c.label)}</h3>${c.detail ? `<div class="detail">${esc(c.detail)}</div>` : ""}</div>${fixButton(c.fix)}</div>`;
-    const groups = [...new Set(d.checks.map(c => c.group))];
-    const all = groups.map(g => `<div class="group-title">${esc(g)}</div><div class="checks">${d.checks.filter(c => c.group === g).map(row).join("")}</div>`).join("");
-    const chain = `<div class="chainline" role="list" aria-label="The streaming chain">${steps.map((x, i) => `${i ? `<span class="arr" aria-hidden="true">→</span>` : ""}
+    const groups = [...new Set(checks.map(c => c.group))];
+    const all = groups.map(g => `<div class="group-title">${esc(g)}</div><div class="checks">${checks.filter(c => c.group === g).map(row).join("")}</div>`).join("");
+    const chain = !checks.length ? "" : `<div class="chainline" role="list" aria-label="The streaming chain">${steps.map((x, i) => `${i ? `<span class="arr" aria-hidden="true">→</span>` : ""}
         <button class="s ${x.s}" data-step="${i}" role="listitem" title="${esc(x.who)}"><i aria-hidden="true"></i>${x.what}</button>`).join("")}
-        <span class="cl-t">${bad ? `${plural(bad, "check")} of ${d.checks.length} need${bad === 1 ? "s" : ""} a look` : `All ${d.checks.length} checks pass`} · <button class="linkbtn" data-step="all">See them</button></span></div>
+        <span class="cl-t">${bad ? `${plural(bad, "check")} of ${checks.length} need${bad === 1 ? "s" : ""} a look` : `All ${checks.length} checks pass`} · <button class="linkbtn" data-step="all">See them</button></span></div>
         <div id="stepchecks" hidden></div>`;
     el.innerHTML = `${status}${todoList(todo)}${jumpPad(a)}
       ${now.length ? `<div class="sec"><h2>Playing now</h2><a href="#watching" data-goto="watching">Watching →</a></div>${playingCards(now)}` : ""}
@@ -658,18 +663,21 @@ function libraryPage(d, T, win) {
       <span class="track"><span class="fill ${cls}" style="width:${w(val, of)}%"></span></span><span class="n">${val}</span></div>`;
   const pctTxt = (p, good, meh) => p == null ? "–" : `<span class="${p >= good ? "good" : p >= meh ? "meh" : "bad"}">${p}%</span>`;
   const P = L.plays, M = L.missing, broken = P ? P.degraded + P.dead : 0, missing = M.episodes + M.movies;
+  const unsure = M.episodes == null || M.movies == null;       // Sonarr or Radarr didn't answer
   const t = list => list.map(x => `${src(x.link, esc(x.title))}${x.n > 1 ? ` <span class="meta">(${x.unit ? plural(x.n, x.unit) : x.n})</span>` : ""}`).join(" · ");
   const lt = d.livetv;
   const ltNote = !lt || lt.ok ? "" : `<p class="note">${{ "no-key": "Connect Dojo to Dispatcharr in Settings → Live TV to see live TV in Dojo.",
       rejected: "Dispatcharr turned down Dojo's API key. Connect again in Settings → Live TV.", down: "Dispatcharr isn't answering." }[lt.reason] || ""}</p>`;
-  if (!(f.requested || f.grabs || d.indexers.length || H.failed || L.files)) return `<div class="empty"><h3>Nothing in the library yet</h3>
+  const silent = d.no_answer.length ? `<p class="notice" role="status">${andList(d.no_answer)} ${d.no_answer.length === 1 ? "isn't" : "aren't"} answering, so what ${d.no_answer.length === 1 ? "it knows" : "they know"} is missing from this page. Dojo keeps asking.</p>` : "";
+  if (!silent && !(f.requested || f.grabs || d.indexers.length || H.failed || L.files)) return `<div class="empty"><h3>Nothing in the library yet</h3>
     <p>Request something in Seerr. It shows up here as it moves through the stack.</p><p><a class="btn" href="${lanUrl(5055)}" target="_blank" rel="noopener">Open Seerr</a></p></div>`;
 
   // 1 · three numbers
   const good = P && P.files ? Math.floor(1000 * (P.files - broken) / P.files) / 10 : null;
   const tiles = `<div class="now">
       <div><b class="${good == null ? "" : broken ? "meh" : "good"}">${good == null ? "–" : `${good}%`}</b><span>${good == null ? "AIOStreams didn't answer, so whether files play well is unknown" : `of ${plural(P.files, "file")} play well`}</span></div>
-      <div><b class="${missing ? "meh" : "good"}">${missing || "✓"}</b><span>${missing ? "wanted but not found yet" : "nothing wanted is missing"}</span></div>
+      ${unsure ? `<div><b>${missing || "–"}</b><span>${missing ? "wanted but not found yet, maybe more" : "what's still missing is unknown right now"}</span></div>`
+        : `<div><b class="${missing ? "meh" : "good"}">${missing || "✓"}</b><span>${missing ? "wanted but not found yet" : "nothing wanted is missing"}</span></div>`}
       <div><b>${f.requested ? `${f.available} / ${f.requested}` : "–"}</b><span>${f.requested ? `requests ready${f.minutes_to_play_median != null ? ` · usually ${mins(f.minutes_to_play_median)} after asking` : ""}` : `no requests in the last ${span}`}</span></div>
     </div>`;
 
@@ -707,7 +715,7 @@ function libraryPage(d, T, win) {
         <li><span>Replaced by themselves</span><span class="count ${H.replaced === H.failed ? "good" : ""}">${H.replaced}</span></li>
         <li><span>Episodes and films still missing${H.waiting.length ? `<div class="small muted">${H.waiting.map(x => src(x.link, esc(x.title))).join(", ")}</div>` : ""}</span><span class="count ${H.waiting_count ? "meh" : ""}">${H.waiting_count}</span></li>
       </ul></div>`) : "";
-  return `${tiles}${needs}${ledger}
+  return `${silent}${tiles}${needs}${ledger}
     <div class="sec"><h2>Details</h2></div><div class="foldlist">
     ${notFound}
     ${L.files ? libraryDetails(L, span) : ""}

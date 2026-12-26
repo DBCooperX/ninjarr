@@ -34,8 +34,9 @@ REPORT_FULL_READ_SECONDS=1800
 
 # report_full_read EMBYPATH — the whole file once through Emby's own ffmpeg (copying, not converting:
 # as fast as AIOStreams serves it), which complains where the video's structure breaks. Prints
-# "ok", "broken N" (error lines; "File ended prematurely" counts as many) or nothing when it couldn't
-# run (or took longer than REPORT_FULL_READ_SECONDS).
+# "ok", "broken N" (error lines; "File ended prematurely" counts as many) or nothing when there's no
+# telling: it couldn't start (Emby or AIOStreams away), was cut off, or took longer than
+# REPORT_FULL_READ_SECONDS. Only a read that got to the end makes a file "ok".
 report_full_read() {
   local out rc=0 n
   command -v docker >/dev/null || return 1
@@ -45,9 +46,13 @@ report_full_read() {
         /app/emby/bin/ffmpeg -nostdin -hide_banner -v error \
         -i "$1" -map 0 -c copy -f null - 2>&1 | head -n 500) || rc=$?
   (( rc == 124 )) && return 1                                  # took too long: no verdict
+  # the file couldn't even be opened: that's the way to it (AIOStreams, the mount), not the video
+  grep -qiE 'opening input.*(input/output error|no such file|permission denied|not connected|stale file|timed out)' <<<"$out" && return 1
   n=$(grep -cvE '^[[:space:]]*$|Last message repeated' <<<"$out")
   grep -qi 'ended prematurely' <<<"$out" && n=$(( n + 10 ))
-  if (( n >= 3 )); then printf 'broken %s' "$n"; else printf 'ok'; fi
+  if (( n >= 3 )); then printf 'broken %s' "$n"
+  elif (( rc == 0 )); then printf 'ok'
+  else return 1; fi                                            # stopped before the end: no verdict
 }
 
 # ISO 639 codes Emby gives an audio track, by the language names ninjarr's settings use
@@ -224,6 +229,8 @@ report_check() {
               lz=$(report_log_zeros "$tgt" "$fstart")
               if [[ -n "$lz" ]]; then add full_read_broken zeros; verdict=damaged; else add full_read_ok; fi
             fi
+          else
+            add full_read_failed; verdict=unknown
           fi
         fi
         # 4 · Emby's log of the play: how it played, and whether ffmpeg ran out of video
@@ -234,7 +241,7 @@ report_check() {
           add ffmpeg_ended
           # on its own it isn't proof (a player that gives up can cut ffmpeg off), but with a read
           # that couldn't get through it is
-          [[ $verdict == unknown ]] && verdict=damaged
+          [[ $verdict == unknown && "$findings" == *cant_read* ]] && verdict=damaged
         fi
         (( pos > 0 )) || add no_position
       fi ;;

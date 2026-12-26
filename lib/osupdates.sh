@@ -168,6 +168,8 @@ Description=ninjarr: the VM's update status for Dojo
 [Service]
 Type=oneshot
 ExecStart=$ROOT/bootstrap.sh host-status
+# one that hangs (an app or Docker not answering) is stopped, so the next one can start
+TimeoutStartSec=20min
 EOF
   cat >/etc/systemd/system/ninjarr-host-status.timer <<'EOF'
 [Unit]

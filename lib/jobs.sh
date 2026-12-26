@@ -43,18 +43,32 @@ job_command() { # job_command LINE — prints the bootstrap.sh arguments for an 
   esac
 }
 
+# jobs_settle — with the runner's lock held no job is running: one still marked so was cut off (power,
+# a kill). Until it's settled, Dojo takes no new job ("another job is still running").
+jobs_settle() {
+  local st
+  for st in "$JOBS_DIR"/*/status; do
+    [[ -f "$st" && "$(<"$st")" == running ]] || continue
+    echo failed >"$st"; printf '\n(stopped: the machine restarted or the job was cut off)\n' >>"${st%/status}/log"
+  done
+}
+
+# jobs_settle_idle — the same from the 5-minute pass, which also runs right after a start: Dojo can't
+# hand in the job that would start the runner while an old one still looks busy
+jobs_settle_idle() (
+  [[ -d "$JOBS_DIR" ]] || return 0
+  exec 9>"$JOBS_DIR/.lock"
+  flock -n 9 || return 0            # a job really is running
+  jobs_settle
+)
+
 # run-jobs: works through the queue, one job at a time, until it's empty
 run_jobs() {
   local tee_to=${1:-} q id line args rc
   mkdir -p "$JOBS_DIR/queue"
   exec 9>"$JOBS_DIR/.lock"
   flock -n 9 || return 0            # another runner is at it; it picks up new jobs too
-  # holding the lock means no job is running: one still marked so was cut off (power, a kill)
-  local st
-  for st in "$JOBS_DIR"/*/status; do
-    [[ -f "$st" && "$(<"$st")" == running ]] || continue
-    echo failed >"$st"; printf '\n(stopped: the machine restarted or the job was cut off)\n' >>"${st%/status}/log"
-  done
+  jobs_settle
   while :; do
     q=$(find "$JOBS_DIR/queue" -maxdepth 1 -type f -not -name '.*' -printf '%T@ %p\n' 2>/dev/null | sort -n | head -n 1 | cut -d' ' -f2-)
     [[ -n "$q" ]] || break
@@ -81,7 +95,7 @@ run_jobs() {
       NINJARR_COLOR=1 NINJARR_UNATTENDED=1 "$ROOT/bootstrap.sh" $args >"$JOBS_DIR/$id/log" 2>&1 || rc=$?
     fi
     date -Is >"$JOBS_DIR/$id/finished"
-    host_status 2>/dev/null || true
+    [[ "$args" == reboot ]] || host_status 2>/dev/null || true   # a restart comes within seconds: write its result first
     if (( rc == 0 )); then echo ok >"$JOBS_DIR/$id/status"; else echo "failed" >"$JOBS_DIR/$id/status"; fi
   done
   # keep the last 50 jobs

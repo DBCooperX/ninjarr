@@ -34,6 +34,7 @@ doctor() {
   local -a want=(aiostreams prowlarr sonarr radarr bazarr emby seerr dojo)
   [[ "${IPTV:-no}" == yes ]] && want+=(dispatcharr)
   [[ -n "${DOMAIN:-}" ]] && want+=(caddy)
+  [[ "${REPORTS:-no}" == yes ]] && want+=(reports)
   for c in "${want[@]}"; do
     out=$(docker inspect -f '{{.State.Running}} {{.RestartCount}} {{.Config.Image}}' "$c" 2>/dev/null) || { d_fail "$c: not created — run ./bootstrap.sh"; down[$c]=1; continue; }
     read -r running restarts image <<<"$out"
@@ -72,6 +73,10 @@ doctor() {
     heading "Timers"
     systemctl is-active -q ninjarr-backup.timer && d_ok "nightly backup" || d_warn "nightly backup timer not active — run ./bootstrap.sh"
     systemctl is-active -q ninjarr-jobs.path && d_ok "Dojo's buttons (job runner)" || d_warn "Dojo's job runner not active — run ./bootstrap.sh"
+    systemctl is-active -q ninjarr-host-status.timer && d_ok "5-minute check of the server" || d_warn "the server's 5-minute check isn't active — run ./bootstrap.sh"
+    if [[ "${REPORTS:-no}" == yes ]]; then
+      systemctl is-active -q ninjarr-reports.path && d_ok "viewers' reports" || d_warn "viewers' reports aren't picked up (ninjarr-reports.path) — run ./bootstrap.sh"
+    fi
   fi
 
   local st group label detail fix last=""

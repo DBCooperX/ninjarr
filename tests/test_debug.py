@@ -80,3 +80,27 @@ def test_a_big_library_and_a_missing_app_still_give_the_names(tmp_path):
     (tmp_path / "radarr").write_text("<html>502 Bad Gateway</html>")
     out = bash(f"set -Eeuo pipefail; dbg_resolve 'Der Herr der Ringe Die Ringe der Macht' '{tmp_path}/emby' '{tmp_path}/sonarr' '{tmp_path}/radarr'")
     assert "The Lord of the Rings: The Rings of Power" in out.splitlines()
+
+
+PEOPLE = r'''curl() { case "${*: -1}" in
+  */Users) echo '[{"Name":"mara"},{"Name":"Jo"}]' ;;
+  */Devices) echo '{"Items":[{"Name":"Maras-iPhone","LastUserName":"mara"},{"Name":"Chrome Android"},{"Name":"Samsung Smart TV"},{"Name":"Living room"}]}' ;;
+  *) return 22 ;; esac; }
+ROOT=/nonexistent; ENV_KEYS=()
+'''
+
+
+def test_people_their_devices_and_ipv6_are_blanked(tmp_path):
+    names = tmp_path / "names"
+    names.write_text(bash(PEOPLE + "dbg_people"))
+    assert set(names.read_text().split("\n")) == {"mara", "Maras-iPhone", "Living room", ""}
+    text = ('User mara stopped from 2001:db8:4a::17 on Maras-iPhone\nMARA (Living room) on Chrome Android at 12:30:45, 192.168.1.5\n'
+            'Tamara.2024.S01E01 at 2026-12-26 10:00:00 [fe80::1]\n')
+    out = bash(PEOPLE + f'dbg_scrub "{names}"', text).splitlines()
+    assert out == ["User <person> stopped from <ip> on <person>", "<person> (<person>) on Chrome Android at 12:30:45, 192.168.1.5",
+                   "Tamara.2024.S01E01 at 2026-12-26 10:00:00 [fe80::1]"]
+
+
+def test_no_answer_from_emby_is_said():
+    r = subprocess.run(["bash", "-c", f'. "{LIB}"\ncurl() {{ return 7; }}; ROOT=/nonexistent; dbg_people'], capture_output=True, text=True)
+    assert r.returncode == 1 and r.stdout == ""

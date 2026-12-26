@@ -298,10 +298,13 @@ def compute_stack(raw):
             items.append({"title": label, "link": g["link"], "dead": g["dead"] > 0})
         plays = {"files": n, "unused": lib["plays"]["unused"], "degraded": sum(1 for f in bad if f["usenet"] == "degraded"),
                  "dead": sum(1 for f in bad if f["usenet"] == "failed"), "items": items[:8], "more": max(0, len(items) - 8)}
+    # an app that didn't answer: its share is unknown, not nothing
+    silent = set(raw.get("no_answer") or ())
+    out["no_answer"] = [APP_PORTS[a][1] for a in sorted(silent) if a in APP_PORTS]
     out["library"] = {
         "files": n, "series": lib["series"], "episodes": sum(1 for f in files if f["app"] == "sonarr"), "movies": lib["movies"],
         "plays": plays,
-        "missing": {"episodes": miss["episodes"], "movies": miss["movies"],
+        "missing": {"episodes": None if "sonarr" in silent else miss["episodes"], "movies": None if "radarr" in silent else miss["movies"],
                     "titles": [{"title": t, "n": c, "unit": "episode", "link": arr_link("sonarr", sl)}
                                for (t, sl), c in Counter(map(tuple, miss["episode_titles"])).most_common(6)]
                               + [{"title": t, "n": 1, "link": arr_link("radarr", sl)} for t, sl in miss["movie_titles"][:4]]},

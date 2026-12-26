@@ -15,6 +15,14 @@ else
 fi
 ANIMATE=0; [[ "$COLOR" == 1 && -t 1 ]] && ANIMATE=1
 
+# log_keep FILE LINES — a log that is only ever added to, kept to about its last LINES lines
+log_keep() {
+  local last
+  touch "$1"; chmod 600 "$1"
+  (( $(wc -l <"$1") > $2 * 2 )) || return 0
+  last=$(tail -n "$2" "$1"); printf '%s\n' "$last" >"$1"
+}
+
 STAR="✦"; TICK="✔"; CROSS="✖"; ARROW="▸"
 STEP_N=0; STEP_TOTAL=${STEP_TOTAL:-8}
 

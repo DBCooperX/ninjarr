@@ -12,7 +12,7 @@ import requests
 import history
 import sysstats
 from common import (APPS, DATA, SERVICES, STATE, T, backup_path, cached, call, check, drive_state, env_read, get_json,
-                    host_status, player_key, quality_dismissed, list_backups, parallel)
+                    host_status, player_key, quality_dismissed, list_backups, parallel, uptime)
 
 
 def release_title(t):
@@ -237,6 +237,24 @@ def memory_check(hs):
     return check("Server", "Memory", "ok", f"{gb(used)} of {gb(m['total_mb'])} in use · most: {top}")
 
 
+HOST_LATE = 20 * 60   # seconds without a sign of the host's 5-minute pass before it counts as stopped
+
+
+def host_check(hs, now=None):
+    """The host's 5-minute pass (bootstrap.sh host-status) writes the VM's numbers and does ninjarr's own
+    repairs. When it stops, everything here just looks calm, so say it."""
+    now = now or time.time()
+    if not hs or not hs.get("written"):
+        return []
+    late = now - max(hs["written"], now - uptime())     # a VM that just started gets its time
+    if late < HOST_LATE:
+        return []
+    when = datetime.fromtimestamp(hs["written"]).strftime("%a %d %b, %H:%M")
+    return [check("Server", "The server's 5-minute check has stopped", "fail",
+                  f"Last heard from {when}. Until it runs again, the server's numbers here are old, and stuck imports "
+                  "and damaged files aren't fixed by themselves.", {"job": "apply", "label": "Start it again"})]
+
+
 def quality_cap_check(env):
     """Emby converting only because a player asked for less than the file's bitrate. Emby's own limit
     is a setting here, so that one needs you. The player's quality setting isn't: it's in each
@@ -387,6 +405,7 @@ def health_checks(env):
             out.append(check("Live TV", "Dispatcharr", "fail", "not answering", restart("dispatcharr")))
 
     hs = host_status()
+    out += host_check(hs)
     if hs is None or not hs.get("auto"):
         out.append(check("Server", "Security updates", "warn", "Not automatic yet. Updating ninjarr sets them up.",
                          {"job": "update", "label": "Update"}))
