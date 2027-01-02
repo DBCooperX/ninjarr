@@ -1,0 +1,343 @@
+"""Server: the VM itself, apart from what's being watched. Right now from /proc (in a
+container it shows the whole VM: memory, CPU, the kernel's memory-pressure figures), the history
+from what the host writes every 5 minutes (bootstrap.sh host-status → .state/system.tsv,
+memory.tsv), and the forecasts built on it: an app whose memory keeps growing, a disk
+that is filling up. The same numbers feed the health checks on Home."""
+import time
+from collections import defaultdict
+from datetime import datetime
+
+import files
+
+NAMES = {"aiostreams": "AIOStreams", "prowlarr": "Prowlarr", "sonarr": "Sonarr", "radarr": "Radarr",
+         "bazarr": "Bazarr", "emby": "Emby", "seerr": "Seerr", "dojo": "Dojo", "dispatcharr": "Dispatcharr",
+         "caddy": "Caddy", "reports": "Report a problem page"}
+
+
+def nice(name):
+    return NAMES.get(name, name.capitalize())
+
+
+def gb(mb):
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{round(mb)} MB"
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+# The host rewrites these files every 5 minutes, while Home asks for its checks every 20 seconds:
+# each file is parsed once per change, then only filtered.
+_parsed = {}
+
+
+def _rows(path, parse):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    sig = (st.st_mtime_ns, st.st_size)
+    hit = _parsed.get(path)
+    if hit and hit[0] == sig:
+        return hit[1]
+    try:
+        rows = parse(path.read_text().splitlines())
+    except OSError:
+        return None
+    _parsed[path] = (sig, rows)
+    return rows
+
+
+def _parse_system(lines):
+    out = []
+    for line in lines:
+        p = [_num(x) for x in line.split("\t")]
+        if len(p) != 11 or p[0] is None:
+            continue
+        out.append({"t": p[0], "cpu": p[1] or 0, "avail": p[2], "swap": p[3] or 0, "some": p[4] or 0, "full": p[5] or 0,
+                    "dused": p[6], "dsize": p[7], "rx": p[8], "tx": p[9], "conv": p[10]})
+    return out
+
+
+def read_system(state, since=0):
+    """.state/system.tsv: time, CPU %, memory available MB, swap used MB, % of time waiting for
+    memory (some apps / all apps), disk used / size MB, network bytes in / out, MB of
+    Emby's conversion files."""
+    return [r for r in _rows(state / "system.tsv", _parse_system) or [] if r["t"] >= since]
+
+
+def _parse_memory(lines):
+    by = defaultdict(list)
+    for line in lines:
+        p = line.split("\t")
+        if len(p) < 3:
+            continue
+        t, mb = _num(p[0]), _num(p[2])
+        if t is None or mb is None:
+            continue
+        by[p[1]].append({"t": t, "mb": mb, "cpu": _num(p[3]) if len(p) > 3 else None,
+                         "rx": _num(p[4]) if len(p) > 4 else None, "tx": _num(p[5]) if len(p) > 5 else None})
+    for rs in by.values():
+        rs.sort(key=lambda r: r["t"])
+    return by
+
+
+def read_memory(state, since=0):
+    """.state/memory.tsv: time, app, MB, and CPU %, network in / out MB since the app started."""
+    by = defaultdict(list)
+    for app, rs in (_rows(state / "memory.tsv", _parse_memory) or {}).items():
+        kept = [r for r in rs if r["t"] >= since]
+        if kept:
+            by[app] = kept
+    return by
+
+
+def traffic(rows):
+    """(time, in, out) between each reading and the one before, from counters that run from a start (an app's since it
+    started, the VM's since it booted): a counter that fell had restarted, so all it holds is new."""
+    for a, b in zip(rows, rows[1:]):
+        if None not in (a["rx"], a["tx"], b["rx"], b["tx"]):
+            yield b["t"], *(b[k] - a[k] if b[k] >= a[k] else b[k] for k in ("rx", "tx"))
+
+
+def transferred(rows, since):
+    """How much went in and out from SINCE on; None without two readings."""
+    moved = [(got, sent) for t, got, sent in traffic(rows) if t >= since]
+    return {"in": sum(g for g, _ in moved), "out": sum(s for _, s in moved)} if moved else None
+
+
+# ── right now, straight from the kernel
+_cpu_prev = [None]
+
+
+def _proc_cpu():
+    with open("/proc/stat") as f:
+        v = [int(x) for x in f.readline().split()[1:]]
+    return sum(v), v[3] + (v[4] if len(v) > 4 else 0)
+
+
+def live():
+    out = {}
+    try:
+        mi = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                mi[k] = int(v.split()[0]) // 1024
+        out.update(mem_total_mb=mi["MemTotal"], mem_avail_mb=mi["MemAvailable"],
+                   swap_mb=mi.get("SwapTotal", 0), swap_used_mb=mi.get("SwapTotal", 0) - mi.get("SwapFree", 0))
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        with open("/proc/pressure/memory") as f:
+            for line in f:
+                kind, *kv = line.split()
+                d = dict(x.split("=") for x in kv)
+                out[f"wait_{kind}"] = float(d["avg60"])        # % of the last minute
+    except (OSError, KeyError, ValueError):
+        pass
+    try:
+        now = time.time()
+        a = _proc_cpu()
+        prev = _cpu_prev[0]
+        if not prev or now - prev[0] < 1 or now - prev[0] > 600:
+            time.sleep(0.4)
+            prev, a, now = (now, *a), _proc_cpu(), time.time()
+        busy, total = (a[0] - prev[1]) - (a[1] - prev[2]), a[0] - prev[1]
+        out["cpu_pct"] = round(100 * busy / total, 1) if total > 0 else None
+        _cpu_prev[0] = (now, *a)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+# ── forecasts
+def fit(xs, ys):
+    """Least squares: slope and how well a straight line explains it (r², 0…1)."""
+    n = len(xs)
+    if n < 3:
+        return 0.0, 0.0
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    syy = sum((y - my) ** 2 for y in ys)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    if sxx == 0:
+        return 0.0, 0.0
+    slope = sxy / sxx
+    return slope, (sxy * sxy / (sxx * syy) if syy else 0.0)
+
+
+MIN_SPAN = 2 * 86400     # two days before an app's memory is judged
+
+
+def app_trend(rows, limit_mb):
+    """Whether an app's memory keeps growing: the floor it falls back to when quiet (the lowest
+    reading of each 6 hours) rising steadily for two days or more. A restart (the app's network
+    counters starting again) begins a new record. Memory falling back by itself doesn't: Emby drops
+    by half when a conversion ends, and judging only from there on never reached two days."""
+    start = 0
+    for i in range(1, len(rows)):
+        a, b = rows[i - 1], rows[i]
+        if a["rx"] is not None and b["rx"] is not None and b["rx"] < a["rx"]:
+            start = i
+    seg = rows[start:]
+    if not seg:
+        return {"state": "collecting", "left_h": MIN_SPAN / 3600}
+    span = seg[-1]["t"] - seg[0]["t"]
+    if span < MIN_SPAN:
+        return {"state": "collecting", "left_h": round((MIN_SPAN - span) / 3600)}
+    floors = defaultdict(lambda: float("inf"))
+    for r in seg:
+        k = int((r["t"] - seg[0]["t"]) // 21600)
+        floors[k] = min(floors[k], r["mb"])
+    ks = sorted(floors)[:-1] or sorted(floors)     # the newest 6 hours aren't over yet
+    xs, ys = [k * 0.25 for k in ks], [floors[k] for k in ks]
+    slope, r2 = fit(xs, ys)                         # MB a day
+    now_mb = seg[-1]["mb"]
+    growing = slope >= max(20, 0.01 * (limit_mb or 0)) and r2 >= 0.6 and ys[-1] > ys[0]
+    out = {"state": "growing" if growing else "steady", "per_day": round(slope), "days": round(span / 86400, 1)}
+    if growing and limit_mb and limit_mb > now_mb:
+        out["to_limit_days"] = round((limit_mb - now_mb) / slope, 1)
+    return out
+
+
+def disk_trend(rows):
+    # without Emby's conversion files: an evening of converting fills tens of GB that are gone by
+    # morning, and isn't the disk filling up
+    pts = [(r["t"], r["dused"] - (r["conv"] or 0)) for r in rows if r["dused"]]
+    if len(pts) < 12 or pts[-1][0] - pts[0][0] < 86400:
+        return {"state": "collecting"}
+    slope, r2 = fit([(t - pts[0][0]) / 86400 for t, _ in pts], [u for _, u in pts])
+    size = next((r["dsize"] for r in reversed(rows) if r["dsize"]), None)
+    out = {"state": "steady", "per_day": round(slope)}
+    if slope > 50 and r2 >= 0.5 and size:
+        out.update(state="filling", to_full_days=round((size - pts[-1][1]) / slope))
+    return out
+
+
+# ── the page
+WINDOWS = {"24h": (86400, 1800, "%H:%M"), "7d": (7 * 86400, 3 * 3600, "%a %H:%M")}      # how far back, seconds a point, its label
+
+
+def housekeeping(state):
+    """The daily tidy-up of old app versions (bootstrap.sh host-status → .state/housekeeping.json)."""
+    d = files.read_json(state / "housekeeping.json")
+    return {"at": d["at"], "freed_mb": max(0, d.get("freed_mb") or 0)} if isinstance(d.get("at"), int) else None
+
+
+def page(state, hs, window="24h"):
+    now = time.time()
+    span, step, label = WINDOWS[window]
+    since, rows = now - span, read_system(state, now - 7 * 86400)
+    mem, lv = (hs or {}).get("memory") or {}, live()
+    total = lv.get("mem_total_mb") or mem.get("total_mb") or 0
+    first = int(since // step) * step
+    n = int((now - first) // step) + 1
+
+    def chart(readings, join, empty=0, digits=2):
+        """N points, each JOINed from the readings (time, value) that fall in it."""
+        points = defaultdict(list)
+        for t, v in readings:
+            points[int((t - first) // step)].append(v)
+        return [round(join(points[i]), digits) if i in points else empty for i in range(n)]
+
+    moved = [(t, got / 2**30, sent / 2**30) for t, got, sent in traffic(rows)]
+    series = {"cpu": chart([(r["t"], r["cpu"]) for r in rows], lambda v: sum(v) / len(v)),
+              "wait": chart([(r["t"], r["some"]) for r in rows], max),
+              "mem": chart([(r["t"], max(0, total - r["avail"]) / 1024) for r in rows if r["avail"] is not None and total], max),
+              "in": chart([(t, got) for t, got, _ in moved], sum), "out": chart([(t, sent) for t, _, sent in moved], sum)}
+
+    # the apps: now, their memory over the period against their ceiling, and where it's heading
+    limits = {a["name"]: a.get("limit_mb") for a in mem.get("apps") or []}
+    apps = []
+    for name, rs in read_memory(state, now - 7 * 86400).items():
+        last = rs[-1]
+        if name in NAMES and now - last["t"] <= 3600:
+            apps.append({"name": name, "label": nice(name), "mb": round(last["mb"]), "limit_mb": limits.get(name), "cpu": last["cpu"],
+                         "net": transferred(rs, since),            # MB
+                         "spark": chart([(r["t"], r["mb"]) for r in rs], max, None),
+                         "traffic": chart([(t, got + sent) for t, got, sent in traffic(rs)], sum, None, 1),
+                         "trend": app_trend(rs, limits.get(name))})
+
+    last, net = rows[-1] if rows else {}, transferred(rows, since)      # the VM's counters are bytes
+    return {
+        "ok": True, "window": window, "series": series, "labels": [datetime.fromtimestamp(first + i * step).strftime(label) for i in range(n)],
+        "since": rows[0]["t"] if rows else None, "sampled": last.get("t"),
+        "now": {**lv, "mem_total_mb": total, "cores": ((hs or {}).get("system") or {}).get("cores"),
+                "disk_used_mb": last.get("dused"), "disk_size_mb": last.get("dsize"), "conv_mb": last.get("conv")},
+        "ceilings_mb": sum(v for v in limits.values() if v), "housekeeping": housekeeping(state),
+        "net_mb": {k: round(v / 2**20) for k, v in net.items()} if net else None,
+        "apps": sorted(apps, key=lambda a: -a["mb"]), "disk": disk_trend(rows),
+        "oom": [o for o in mem.get("oom") or [] if o.get("app") in NAMES],
+    }
+
+
+# ── the health checks (Home), from the same numbers. Only warnings: on a VM with room to spare these
+# stayed silent for weeks, and a row of "fine" for each only buried what does need a look.
+def checks(state, hs, check):
+    now = time.time()
+    rows = read_system(state, now - 7 * 86400)
+    day = [r for r in rows if r["t"] >= now - 86400]
+    lv = live()
+    out = []
+    at = lambda t: datetime.fromtimestamp(t).strftime("%H:%M" if now - t < 86400 else "%a %H:%M")
+    more = {"go": "server", "label": "Details"}
+
+    wait_now = lv.get("wait_some")
+    worst = max(day, key=lambda r: r["some"]) if day else None
+    if wait_now is not None and wait_now >= 10:
+        out.append(check("Server", "Waiting for memory", "warn",
+                         f"Apps spent {wait_now:.0f}% of the last minute waiting for memory: the VM is short of it right now. "
+                         "Dojo → Server shows which app holds the most.", more, todo="The server is short of memory"))
+    elif worst and worst["some"] >= 25:
+        out.append(check("Server", "Waiting for memory", "warn",
+                         f"At {at(worst['t'])} apps spent {worst['some']:.0f}% of five minutes waiting for memory — the VM was short "
+                         "of it then. Dojo → Server shows who held what.", more, todo="The server was short of memory"))
+
+    mem = (hs or {}).get("memory") or {}
+    limits = {a["name"]: a.get("limit_mb") for a in mem.get("apps") or []}
+    trends = {name: app_trend(rs, limits.get(name)) for name, rs in read_memory(state, now - 7 * 86400).items()
+              if name in NAMES and rs and now - rs[-1]["t"] < 3600}
+    soon = sorted(((n, t) for n, t in trends.items() if t.get("to_limit_days") is not None and t["to_limit_days"] <= 7),
+                  key=lambda x: x[1]["to_limit_days"])
+    if soon:
+        name, t = soon[0]
+        d = datetime.fromtimestamp(now + t["to_limit_days"] * 86400)
+        gap = (d.date() - datetime.fromtimestamp(now).date()).days
+        when = "within hours" if t["to_limit_days"] < 0.5 else "today" if gap == 0 else "tomorrow" if gap == 1 else d.strftime("around %A")
+        out.append(check("Server", "Memory trend", "warn",
+                         f"{nice(name)} has grown about {t['per_day']} MB a day for {t['days']:g} days and reaches its "
+                         f"{gb(limits.get(name) or 0)} ceiling {when}. Restarting it frees the memory for now.",
+                         {"job": f"restart {name}", "label": f"Restart {nice(name)}"}, todo=f"{nice(name)} uses more and more memory"))
+
+    sw_total, sw_used = lv.get("swap_mb"), lv.get("swap_used_mb")
+    if sw_total:
+        held = [r["swap"] for r in day]
+        if sw_used > 0.25 * sw_total and len(held) >= 100 and min(held) > 0.15 * sw_total:
+            out.append(check("Server", "Swap", "warn",
+                             f"{gb(sw_used)} of {gb(sw_total)} swap has stayed in use all day: the apps need more memory than the VM "
+                             "has, and run slower for it. Give the VM more memory, or lower an app's ceiling in ninjarr.env.", more,
+                             todo="The apps need more memory than the server has"))
+
+    return out
+
+
+def conversion_mb(state):
+    """Emby's conversion files at the last reading, in MB (None without a reading)."""
+    rows = read_system(state, time.time() - 3600)
+    return rows[-1]["conv"] if rows else None
+
+
+def disk_note(state):
+    """A few words for the Disk check: how fast it fills, and when it would be full."""
+    t = disk_trend(read_system(state, time.time() - 7 * 86400))
+    if t["state"] == "filling":
+        if t["to_full_days"] > 90:
+            return f"about {gb(t['per_day'])} more a day", t["to_full_days"]
+        return f"filling about {gb(t['per_day'])} a day: full in about {t['to_full_days']} days", t["to_full_days"]
+    if t["state"] == "steady":
+        return ("not filling up" if t["per_day"] < 50 else f"about {gb(t['per_day'])} a day"), None
+    return "", None

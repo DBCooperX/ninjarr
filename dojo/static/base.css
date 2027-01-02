@@ -1,0 +1,167 @@
+/* What Dojo and the Report a problem page share: colours, type, motion, and the small parts both are built from.
+   Warm charcoal (ink on a dark wood floor) with ninjarr's vermilion as the one accent. Bricolage Grotesque for
+   headlines, Inter for everything you read and every number. Posters are the colour; the rest stays quiet. */
+:root {
+  /* surfaces, from the back to the front */
+  --bg: #0c0a09;
+  --sunken: #100d0b;                 /* fields, the log, a chart's backdrop */
+  --surface: #15120f;                /* panels */
+  --hover: #1b1713;                  /* a row under the pointer */
+  --raised: #26201b;                 /* buttons, the picked part of a switch */
+  --raised-2: #312923;
+  --overlay: #1a1613;                /* dialogs, messages, tooltips */
+  --line: rgba(255, 238, 222, .08);
+  --line-2: rgba(255, 238, 222, .15);
+  --line-3: rgba(255, 238, 222, .28);
+  --sheen: inset 0 1px 0 rgba(255, 238, 222, .045);
+  --lift: 0 1px 2px rgba(0, 0, 0, .35), 0 6px 20px rgba(0, 0, 0, .22);
+  --float: 0 2px 8px rgba(0, 0, 0, .4), 0 24px 70px rgba(0, 0, 0, .6);
+
+  /* ink */
+  --text: #f5efe9;
+  --text-2: #dcd3cb;
+  --muted: #a1958b;
+  --faint: #8f847a;
+  --accent: #f0621a;
+  --accent-2: #ff7733;
+  --accent-soft: rgba(240, 98, 26, .14);
+  --accent-line: rgba(240, 98, 26, .32);
+  --accent-text: #ff9a5e;
+  --on-accent: #1a0d05;
+  --ok: #4ade80;     --ok-soft: rgba(74, 222, 128, .11);
+  --warn: #fbbf24;   --warn-soft: rgba(251, 191, 36, .12);
+  --fail: #f87171;   --fail-soft: rgba(248, 113, 113, .13);
+  --quiet: #a99a8d;                  /* meters that only say how much, not that something is wrong */
+
+  /* type: 15px is the size things are read in */
+  --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --display: "Bricolage Grotesque", Inter, -apple-system, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --xs: .8rem;
+  --sm: .87rem;
+  --md: .94rem;
+
+  /* shape and movement */
+  --r-s: 9px;
+  --r: 14px;
+  --r-l: 20px;
+  --pill: 999px;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --fast: .13s;
+  --mid: .22s;
+  --slow: .42s;
+  color-scheme: dark;
+  accent-color: var(--accent);
+  interpolate-size: allow-keywords;
+}
+
+/* ───────── the page */
+*, *::before, *::after { box-sizing: border-box; }
+* { scrollbar-width: thin; scrollbar-color: var(--line-3) transparent; }
+html { font: 15px/1.55 var(--font); background: var(--bg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100dvh; color: var(--text-2);
+  background: radial-gradient(1100px 520px at 0 -160px, rgba(240, 98, 26, .085), transparent 70%) no-repeat;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+::selection { background: rgba(240, 98, 26, .38); color: #fff; }
+h1, h2, h3, h4, p { margin: 0; }
+h1, h2, h3, h4 { color: var(--text); text-wrap: balance; }
+h1 { font: 750 1.75rem/1.15 var(--display); letter-spacing: -.022em; }
+h2 { font: 680 1.2rem/1.3 var(--display); letter-spacing: -.012em; }
+h3 { font: 600 var(--md)/1.4 var(--font); }
+p { text-wrap: pretty; }
+a { color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+a, summary { -webkit-tap-highlight-color: transparent; }
+code { font: max(.86em, 12px) var(--mono); background: var(--raised); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hidden, [hidden] { display: none !important; }
+.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* words */
+.lead { color: var(--muted); }
+.muted, .meta { color: var(--muted); }
+.small { font-size: var(--sm); }
+.mono { font-family: var(--mono); font-size: var(--sm); }
+.nowrap { white-space: nowrap; }
+.good { color: var(--ok); }
+.meh { color: var(--warn); }
+.bad { color: var(--fail); }
+.note { margin-top: 12px; font-size: var(--sm); color: var(--muted); }
+
+/* ───────── buttons: one shape, louder the more it matters */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 35px; padding: 0 15px;
+  border: 1px solid var(--line-2); border-radius: var(--pill); background: var(--raised); box-shadow: var(--sheen);
+  color: var(--text); font-size: .9rem; font-weight: 550; line-height: 1; text-decoration: none; white-space: nowrap; user-select: none;
+  transition: background var(--fast), border-color var(--fast), color var(--fast), transform var(--fast) var(--ease), opacity var(--fast);
+}
+.btn .ic { width: 16px; height: 16px; margin-left: -2px; }
+.btn:hover { background: var(--raised-2); border-color: var(--line-3); }
+.btn:active { transform: scale(.965); }
+.btn.primary { background: var(--accent); border-color: transparent; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 2px 12px rgba(240, 98, 26, .22); color: var(--on-accent); font-weight: 650; }
+.btn.primary:hover { background: var(--accent-2); }
+.btn.tint { background: var(--accent-soft); border-color: var(--accent-line); box-shadow: none; color: var(--accent-text); font-weight: 600; }
+.btn.tint:hover { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.btn.quiet { background: none; box-shadow: none; color: var(--text-2); }
+.btn.quiet:hover { background: var(--hover); color: var(--text); }
+.btn.plain { padding: 0 10px; background: none; border-color: transparent; box-shadow: none; color: var(--muted); }
+.btn.plain:hover { background: var(--raised); color: var(--text); }
+.btn.plain.danger:hover { background: var(--fail-soft); color: var(--fail); }
+.btn.fatal { background: #d3363b; border-color: transparent; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18); color: #fff; font-weight: 650; }
+.btn.fatal:hover { background: #dc3f44; }
+.btn.small { height: 29px; padding: 0 12px; font-size: .82rem; }
+.btn.big { height: 44px; padding: 0 22px; font-size: 1rem; }
+.btn:disabled { opacity: .42; cursor: default; transform: none; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (pointer: coarse) { .btn { height: 39px; } .btn.small { height: 34px; } .btn.big { height: 48px; } }
+
+/* ───────── fields */
+.field { display: block; margin: 0 0 16px; }
+.field > span { display: block; margin-bottom: 6px; font-size: var(--sm); font-weight: 500; color: var(--muted); }
+input:is([type=text], [type=password], [type=number], [type=url], [type=email], [type=search]), select, textarea {
+  width: 100%; height: 42px; padding: 0 13px; background: var(--sunken); border: 1px solid var(--line-2); border-radius: var(--r-s); color: var(--text);
+  transition: border-color var(--fast), box-shadow var(--fast), background var(--fast);
+}
+textarea { height: auto; min-height: 84px; padding: 11px 13px; resize: vertical; }
+select {
+  appearance: none; -webkit-appearance: none; padding-right: 36px; text-overflow: ellipsis; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1958b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; background-size: 18px;
+}
+option, optgroup { background: var(--overlay); color: var(--text); }
+input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
+input[type=search]::-webkit-search-cancel-button { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; cursor: pointer; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1958b' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E") center / contain no-repeat; }
+:is(input, select, textarea):hover { border-color: var(--line-3); }
+:is(input:not([type=checkbox], [type=radio]), select, textarea):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.result { min-height: 1.5em; margin: 9px 0 0; font-size: var(--sm); color: var(--muted); }
+.result.ok { color: var(--ok); }
+.result.fail { color: var(--fail); }
+
+/* ───────── panels and what goes in them */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--sheen); }
+.pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: var(--pill); background: var(--raised);
+  color: var(--text-2); font-size: var(--xs); font-weight: 550; line-height: 1; white-space: nowrap; vertical-align: middle;
+}
+.pill.good { background: var(--ok-soft); color: #8fe9b0; }
+.pill.meh { background: var(--warn-soft); color: #fcd34d; }
+.pill.bad { background: var(--fail-soft); color: #fba5a5; }
+.poster, .avatar { position: relative; display: inline-grid; place-items: center; flex: none; overflow: hidden; background: linear-gradient(150deg, var(--raised-2), var(--raised)); vertical-align: middle; }
+.poster { width: 54px; aspect-ratio: 2 / 3; border-radius: 7px; }
+.poster::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(255, 238, 222, .09); pointer-events: none; }
+.poster img, .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.empty { padding: 44px 24px; border: 1px dashed var(--line-2); border-radius: var(--r); text-align: center; }
+.empty h3 { font: 650 1.05rem/1.4 var(--display); }
+.empty p { max-width: 48ch; margin: 5px auto 0; font-size: .92rem; color: var(--muted); }
+.empty .btn { margin-top: 18px; }
+.spin { display: inline-block; width: 15px; height: 15px; margin-right: 9px; border: 2px solid var(--line-2); border-top-color: var(--accent); border-radius: 50%; vertical-align: -2px; animation: spin .8s linear infinite; }
+
+/* ───────── movement: things arrive from just below and settle; nothing moves for those who asked for that */
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes arrive { from { opacity: 0; transform: translateY(10px); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

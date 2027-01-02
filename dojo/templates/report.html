@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Report a problem</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="theme-color" content="#0c0a09">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/base.css?v={{BUILD}}">
+<link rel="stylesheet" href="/static/report.css?v={{BUILD}}">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.3"/><path d="M15.8 15.8l4.2 4.2"/></symbol>
+<symbol id="i-go" viewBox="0 0 24 24"><path d="M9.5 6.5L15 12l-5.5 5.5"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 6.5L5.5 12l5.5 5.5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.8l4.4 4.4L19 7.6"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.2L2.9 19.5h18.2z"/><path d="M12 10v4.3M12 16.9h.01"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 11.3v4.5M12 8.3h.01"/></symbol>
+<symbol id="i-stops" viewBox="0 0 24 24"><path d="M6 20V4h8l4 4v12M14 4v4h4M4 14.5h3.5l1.8-2.5 2.6 5 2.2-4 1.2 1.5H20"/></symbol>
+<symbol id="i-language" viewBox="0 0 24 24"><path d="M4.5 9.5v5h3.2l4.8 3.8V5.7L7.7 9.5zM15.8 9.2a4 4 0 010 5.6M18.3 6.7a7.6 7.6 0 010 10.6"/></symbol>
+<symbol id="i-wrong" viewBox="0 0 24 24"><path d="M6 20.5v-16M6 5h11.5l-2.6 4 2.6 4H6"/></symbol>
+</svg>
+<header><img src="/static/mark.png" alt=""><h1>Report a problem</h1><span class="who" id="who"></span><button type="button" id="out" class="btn quiet small" hidden>Sign out</button></header>
+<main>
+  <section id="login" class="hidden">
+    <h2>Something didn't play right?</h2>
+    <p class="lead">Sign in with the name and password you use for Emby. Then pick what you watched and say what went wrong: the server checks the file and, if it's damaged, gets you a new copy.</p>
+    <form class="card panel" id="lf">
+      <label class="field"><span>Emby name</span><input type="text" id="u" autocomplete="username" autocapitalize="none" required></label>
+      <label class="field"><span>Password</span><input type="password" id="p" autocomplete="current-password"></label>
+      <button class="btn primary big">Sign in</button>
+      <p class="err" id="lerr" role="alert"></p>
+    </form>
+  </section>
+
+  <section id="pick" class="hidden">
+    <div id="mine"></div>
+    <h2>What did you watch?</h2>
+    <p class="lead">What you played last is at the top. Pick the one that had the problem.</p>
+    <div class="search"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg><input type="search" id="q" placeholder="Search for a movie or series" aria-label="Search for a movie or series" autocomplete="off"></div>
+    <div class="list panel" id="items" aria-live="polite"><div class="empty"><span class="spin"></span>Loading…</div></div>
+  </section>
+
+  <section id="ask" class="hidden">
+    <button type="button" class="back" data-back><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg>Back</button>
+    <div class="card panel">
+      <div id="askhead"></div>
+      <fieldset><legend>What went wrong?</legend><div class="kinds" id="kinds"></div></fieldset>
+      <label class="field"><span>Anything else? (optional)</span><textarea id="note" maxlength="300" placeholder="For example: it stops at about minute 40, on the living room TV"></textarea></label>
+      <button type="button" class="btn primary big" id="send" disabled>Check it</button>
+      <p class="err" id="aerr" role="alert"></p>
+    </div>
+  </section>
+
+  <section id="result" class="hidden">
+    <button type="button" class="back" data-back><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg>Back</button>
+    <div class="card panel" id="res" aria-live="polite"></div>
+  </section>
+</main>
+<script src="/static/report.js?v={{BUILD}}"></script>
+</body>
+</html>

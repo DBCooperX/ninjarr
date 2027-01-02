@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dojo · ninjarr</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<!-- installable: "Add to Home Screen" opens Dojo full screen, like an app -->
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="theme-color" content="#0c0a09">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dojo">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/base.css?v={{BUILD}}">
+<link rel="stylesheet" href="/static/dojo.css?v={{BUILD}}">
+</head>
+<body>
+<!-- every icon, drawn once; icon("name") in core.js puts one on the page -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11.3l8-6.8 8 6.8M6 9.8V19h4.1v-5.2h3.8V19H18V9.8"/></symbol>
+<symbol id="i-library" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="4.5" height="15" rx="1"/><rect x="10" y="4.5" width="4.5" height="15" rx="1"/><path d="M16.9 5.6l2.9.8-3.4 13-2.9-.8"/></symbol>
+<symbol id="i-watching" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12.5" rx="2.2"/><path d="M8.5 20.5h7"/><path d="M10.4 8.8v5l4.2-2.5z" fill="currentColor"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="6.5" rx="1.8"/><rect x="3.5" y="13" width="17" height="6.5" rx="1.8"/><path d="M7.2 7.75h.01M7.2 16.25h.01M11 7.75h5.5M11 16.25h5.5"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9.5M18.5 7H20M4 17h1.5M10.5 17H20"/><circle cx="16" cy="7" r="2.3"/><circle cx="8" cy="17" r="2.3"/></symbol>
+<symbol id="i-out" viewBox="0 0 24 24"><path d="M9.5 4.5H6.3A1.8 1.8 0 004.5 6.3v11.4a1.8 1.8 0 001.8 1.8h3.2M15.5 16l4-4-4-4M19.2 12H9.5"/></symbol>
+<symbol id="i-find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.3"/><path d="M15.8 15.8l4.2 4.2"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="M6.5 9.5l5.5 5.5 5.5-5.5"/></symbol>
+<symbol id="i-go" viewBox="0 0 24 24"><path d="M5 12h13.5M13 6.5l5.5 5.5-5.5 5.5"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 6.5L5.5 12l5.5 5.5"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M8 16.5L16.5 8M9.5 7.5H17V15"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.8l4.4 4.4L19 7.6"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.2L2.9 19.5h18.2z"/><path d="M12 10v4.3M12 16.9h.01"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M10 11v6M14 11v6M6.3 7l.9 12.5h9.6L17.7 7M9.3 7V4.5h5.4V7"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 5.6A1.6 1.6 0 0013.9 4H5.6A1.6 1.6 0 004 5.6v8.3a1.6 1.6 0 001.6 1.6"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.5V12l3 2"/></symbol>
+<symbol id="i-picture" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M4 16.6l4.6-4.6 3.7 3.7 3-3 5 5"/><circle cx="15.6" cy="9.3" r="1.3"/></symbol>
+<symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13.4l2.3-7.6a1.8 1.8 0 011.7-1.3h8a1.8 1.8 0 011.7 1.3l2.3 7.6v4.3a1.8 1.8 0 01-1.8 1.8H5.8A1.8 1.8 0 014 17.7zM4 13.4h4.6l1.2 2.6h4.4l1.2-2.6H20"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/></symbol>
+<symbol id="i-redo" viewBox="0 0 24 24"><path d="M19.3 9.2A7.8 7.8 0 1019.8 12M19.8 4.6v4.6h-4.6"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.6L5 6.2v5.2c0 4.3 2.9 7.4 7 9 4.1-1.6 7-4.7 7-9V6.2z"/><path d="M9 11.9l2.2 2.2 4-4.2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 018 0v2.5M12 14.3v2"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></symbol>
+<symbol id="i-convert" viewBox="0 0 24 24"><path d="M4 8.5h13.5M14 5l3.5 3.5L14 12M20 15.5H6.5M10 12l-3.5 3.5L10 19"/></symbol>
+<symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12.5h4l2.6-7.2 4.6 13.4 2.5-6.2H21"/></symbol>
+<symbol id="i-archive" viewBox="0 0 24 24"><path d="M5 9v8.7a1.8 1.8 0 001.8 1.8h10.4a1.8 1.8 0 001.8-1.8V9"/><rect x="3.5" y="4.5" width="17" height="4.5" rx="1.2"/><path d="M10 13h4"/></symbol>
+<symbol id="i-tag" viewBox="0 0 24 24"><path d="M4.5 4.5h6.8l8.2 8.2-6.8 6.8-8.2-8.2z"/><path d="M8.3 8.3h.01"/></symbol>
+<symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.2a4.2 4.2 0 00-5.3 5.3l-5.2 5.2 3.1 3.1 5.2-5.2a4.2 4.2 0 005.3-5.3l-2.6 2.6-3.1-3.1z"/></symbol>
+<symbol id="i-chip" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.8"/><path d="M9.7 3.5v3M14.3 3.5v3M9.7 17.5v3M14.3 17.5v3M3.5 9.7h3M3.5 14.3h3M17.5 9.7h3M17.5 14.3h3"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.2 18.5a4.2 4.2 0 01-.5-8.4 5.6 5.6 0 0110.8 1.3 3.6 3.6 0 01-.4 7.1z"/><path d="M12 11.5v4.8M9.8 14.3l2.2 2.2 2.2-2.2"/></symbol>
+<symbol id="i-sound" viewBox="0 0 24 24"><path d="M4.5 9.5v5h3.2l4.8 3.8V5.7L7.7 9.5zM15.8 9.2a4 4 0 010 5.6M18.3 6.7a7.6 7.6 0 010 10.6"/></symbol>
+<symbol id="i-subtitles" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M7 14.8h4.5M14.5 14.8H17M7 11.6h2.5M12.5 11.6H17"/></symbol>
+<symbol id="i-tv" viewBox="0 0 24 24"><rect x="3.5" y="7.5" width="17" height="11.5" rx="2"/><path d="M8 3.8l4 3.7 4-3.7"/></symbol>
+<symbol id="i-broken" viewBox="0 0 24 24"><path d="M6 20V4h8l4 4v12M14 4v4h4M4 14.5h3.5l1.8-2.5 2.6 5 2.2-4 1.2 1.5H20"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.3"/><path d="M3.7 12h16.6M12 3.7c3 3.4 3 13.2 0 16.6M12 3.7c-3 3.4-3 13.2 0 16.6"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10.2 13.8a4 4 0 005.7 0l2.7-2.7a4 4 0 00-5.7-5.7l-1 1M13.8 10.2a4 4 0 00-5.7 0l-2.7 2.7a4 4 0 005.7 5.7l1-1"/></symbol>
+<symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 20.5v-16M6 5h11.5l-2.6 4 2.6 4H6"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 16.3v-5.2a5.5 5.5 0 0111 0v5.2l1.6 1.7H4.9zM10.2 20.5h3.6"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.3" r="3.8"/><path d="M4.8 19.8a7.3 7.3 0 0114.4 0"/></symbol>
+</svg>
+
+<div id="app"></div>
+<div id="toasts" popover="manual" role="status" aria-live="polite"></div>
+
+<dialog id="jobdlg" aria-labelledby="jobtitle">
+  <div class="dlg-head">
+    <div><h3 id="jobtitle">Working</h3><div class="small" id="jobstate" role="status"></div></div>
+    <div class="actions"><button class="btn quiet" id="jobcopy" title="The whole log, to paste into a bug report or a chat"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>Copy</button><button class="btn" id="jobclose">Close</button></div>
+  </div>
+  <div class="working" aria-hidden="true"></div>
+  <pre class="log" id="joblog" tabindex="0"></pre>
+</dialog>
+
+<dialog id="askdlg" aria-labelledby="asktitle" aria-describedby="askbody">
+  <div class="body"><h3 id="asktitle"></h3><p id="askbody"></p></div>
+  <div class="foot"><button class="btn quiet" value="no">Cancel</button><button class="btn primary" value="yes" id="askok">OK</button></div>
+</dialog>
+
+<dialog id="helpdlg" aria-labelledby="helptitle">
+  <div class="dlg-head"><h3 id="helptitle"></h3><button class="btn" id="helpclose">Close</button></div>
+  <div class="body" id="helpbody"></div>
+</dialog>
+
+<dialog id="finddlg" aria-label="Find a title">
+  <div class="findbox"><svg class="ic" aria-hidden="true"><use href="#i-find"/></svg>
+    <input type="search" id="findq" placeholder="Find a movie, series or channel" aria-label="Find a movie, series or channel" autocomplete="off" spellcheck="false">
+    <button class="btn quiet small" id="findclose">Close</button></div>
+  <div id="findlist" aria-live="polite"></div>
+</dialog>
+
+<script src="/static/core.js?v={{BUILD}}"></script>
+<script src="/static/shell.js?v={{BUILD}}"></script>
+<script src="/static/jobs.js?v={{BUILD}}"></script>
+<script src="/static/charts.js?v={{BUILD}}"></script>
+<script src="/static/todo.js?v={{BUILD}}"></script>
+<script src="/static/home.js?v={{BUILD}}"></script>
+<script src="/static/library.js?v={{BUILD}}"></script>
+<script src="/static/watching.js?v={{BUILD}}"></script>
+<script src="/static/plays.js?v={{BUILD}}"></script>
+<script src="/static/person.js?v={{BUILD}}"></script>
+<script src="/static/title.js?v={{BUILD}}"></script>
+<script src="/static/server.js?v={{BUILD}}"></script>
+<script src="/static/drive.js?v={{BUILD}}"></script>
+<script src="/static/form.js?v={{BUILD}}"></script>
+<script src="/static/settings.js?v={{BUILD}}"></script>
+<script src="/static/push.js?v={{BUILD}}"></script>
+<script src="/static/setup.js?v={{BUILD}}"></script>
+</body>
+</html>
