@@ -7,6 +7,10 @@
 # own, not even in a run started by hand: it only rides along when another app's real version
 # changes and passes (ci/newer_versions.py, ci/app-versions.sh).
 #
+# To test a fresh install without waiting for a newer image: Actions → app versions → Run workflow,
+# tick "build anyway". It builds today's versions on a clean machine and runs doctor; with nothing
+# newer it stops there and releases nothing.
+#
 # Turn it off by disabling this workflow in the Actions tab, or set the repository variable
 # APP_VERSIONS_AUTORELEASE to "no" to only run the checks.
 name: app versions
@@ -14,6 +18,11 @@ name: app versions
 on:
   schedule: [{cron: "17 2 * * *"}]
   workflow_dispatch:
+    inputs:
+      build_anyway:
+        description: "Build and check a fresh install even when no app has a newer version"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,14 +42,16 @@ jobs:
         id: look
         run: |
           python3 ci/newer_versions.py versions.env | tee newer.txt
-          echo "found=$([ -s newer.txt ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          found=$([ -s newer.txt ] && echo yes || echo no)
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "build=$([ "$found" = yes ] || [ "${{ inputs.build_anyway }}" = true ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
 
       - name: make room for the images
-        if: steps.look.outputs.found == 'yes'
+        if: steps.look.outputs.build == 'yes'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
       - name: build, try each newer version, build again with the ones that passed
-        if: steps.look.outputs.found == 'yes'
+        if: steps.look.outputs.build == 'yes'
         run: sudo NEWER_FILE=newer.txt ci/app-versions.sh
 
       - name: release
