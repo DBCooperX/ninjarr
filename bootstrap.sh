@@ -24,7 +24,7 @@
 #   ./bootstrap.sh down         stop the stack (data stays)
 set -Eeuo pipefail
 
-NINJARR_VERSION="1.0.0"
+NINJARR_VERSION="1.0.1"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${NINJARR_ENV:-$ROOT/ninjarr.env}"
 LOG="$ROOT/.ninjarr.log"
@@ -269,6 +269,9 @@ main() {
       [[ $EUID -eq 0 ]] || die "run it with sudo"
       env_load || die "no ninjarr.env here — set up ninjarr first"
       STEP_TOTAL=1; drive_setup "${2:-}"; return 0 ;;
+    drive-retry) # a copy on Google Drive that didn't go up, tried again (ninjarr-drive-upload, from host-status)
+      LOG="$ROOT/.ninjarr-backup.log"; touch "$LOG"; chmod 600 "$LOG"
+      env_load || die "no ninjarr.env"; drive_retry; return 0 ;;
     drive-connect|drive-finish|drive-off) # the same from Dojo → Server (lib/drive.sh)
       LOG="$ROOT/.ninjarr-backup.log"; touch "$LOG"; chmod 600 "$LOG"
       env_load || die "no ninjarr.env"
@@ -281,10 +284,10 @@ main() {
     host-status) # the VM's status for Dojo: updates, memory, CPU, disk (timer, every 5 minutes);
       # then imports stuck on broken file names (lib/namefix.sh), then files that broke while playing (lib/cutcheck.sh),
       # then Emby sessions left playing for a player that went away (lib/sessions.sh), then the Auto quality
-      # of Emby users added since (lib/apps.sh)
+      # of Emby users added since (lib/apps.sh), then a Google Drive copy that didn't go up (lib/drive.sh)
       LOG="$ROOT/.ninjarr-status.log"; log_keep "$LOG" 2000; printf '── %(%F %T)T\n' -1 >>"$LOG"
       env_load || true; jobs_settle_idle || true; gpu_followup || true; host_status || true; namefix || true; cutcheck || true
-      libcheck_summary || true; sessions_tidy || true; emby_auto_quality || true; housekeeping || true; return 0 ;;
+      libcheck_summary || true; sessions_tidy || true; emby_auto_quality || true; drive_retry_start || true; housekeeping || true; return 0 ;;
     verify-files) # the files that broke while playing, read in full one by one (ninjarr-fullread, from host-status)
       LOG="$ROOT/.ninjarr-jobs.log"; env_load || die "no ninjarr.env"; CUT_SAY=1 verify_files; return 0 ;;
     replace-file|keep-file) # replace-file|keep-file ID — Dojo's buttons for a file that broke while playing

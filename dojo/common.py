@@ -248,7 +248,7 @@ def drive_state(env):
         return None
     d = drive_json()
     copies = drive_files(d)
-    return {"ok": d.get("ok"), "at": d.get("at"), "message": d.get("message") or "",
+    return {"ok": d.get("ok"), "at": d.get("at"), "name": d.get("name") or "", "message": d.get("message") or "",
             "last_ok": d.get("last_ok"), "folder": d.get("folder") or env.get("DRIVE_FOLDER") or "ninjarr-backups",
             "count": len(copies), "keep": d.get("keep"), "encrypted": env.get("DRIVE_ENCRYPT", "yes") != "no",
             "has_passphrase": bool(env.get("DRIVE_PASSPHRASE")), "files": copies}

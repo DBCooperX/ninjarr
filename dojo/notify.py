@@ -189,9 +189,10 @@ def look_at_backups(env):
         notify("backup", "No backup last night", f"The newest one is from {newest['when']}. Dojo → Server → Back up now shows what's wrong.", "/#server", tag="backup")
         PUSH.mark("backup_late", newest["name"])
     drive = drive_state(env)
-    if drive and drive["ok"] is False and drive["at"] and PUSH.seen("drive_fail") != drive["at"]:
+    # once for each backup: the hourly tries of the same one don't ask again
+    if drive and drive["ok"] is False and drive["at"] and PUSH.seen("drive_fail") != (drive["name"] or drive["at"]):
         notify("backup", "Backup didn't reach Google Drive", (drive["message"] or "The upload failed.")[:180], "/#server", tag="drive")
-        PUSH.mark("drive_fail", drive["at"])
+        PUSH.mark("drive_fail", drive["name"] or drive["at"])
 
 
 def look_at_host(env):

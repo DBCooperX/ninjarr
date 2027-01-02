@@ -86,3 +86,16 @@ def test_a_restart_and_an_app_out_of_memory(said, monkeypatch):
     hs["memory"]["oom"].append({"app": "sonarr", "at": 9})
     notify.look_at_host({})
     assert said[-1][1] == "Sonarr ran out of memory"
+
+
+def test_a_copy_that_keeps_failing_is_said_once_per_backup(said, monkeypatch):
+    monkeypatch.setattr(notify, "list_backups", lambda env: [])
+    state = {"ok": False, "at": 100, "name": "ninjarr-20270102-043754.tar.gz.gpg", "message": "the copy didn't go up yet"}
+    monkeypatch.setattr(notify, "drive_state", lambda env: state)
+    notify.look_at_backups({})
+    state["at"] = 3700                      # the hourly try of the same backup
+    notify.look_at_backups({})
+    assert len(said) == 1
+    state.update(at=90000, name="ninjarr-20270103-043754.tar.gz.gpg")
+    notify.look_at_backups({})
+    assert len(said) == 2

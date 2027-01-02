@@ -180,7 +180,7 @@ git clone https://github.com/DBCooperX/ninjarr.git /opt/ninjarr-src && cd /opt/n
 ./bootstrap.sh restore /path/to/ninjarr-20261022-043012.tar.gz
 ```
 
-**Google Drive (optional).** Dojo → Server → Backups → *Connect* links your Drive once. From then on every backup is **encrypted** and copied to a `ninjarr-backups` folder; ninjarr only sees the files it creates there. Drive keeps as many as the VM (`DRIVE_KEEP` to change that), and deleting one in Dojo deletes its copy. When Google turns an upload away, ninjarr tries again after 1, 3 and 10 minutes, and tells you if it still fails.
+**Google Drive (optional).** Dojo → Server → Backups → *Connect* links your Drive once. From then on every backup is **encrypted** and copied to a `ninjarr-backups` folder; ninjarr only sees the files it creates there. Drive keeps as many as the VM (`DRIVE_KEEP` to change that), and deleting one in Dojo deletes its copy. When Google turns an upload away, ninjarr tries again after 1, 3 and 10 minutes, then every hour until the next backup, and tells you once if it still fails.
 
 **Keep the passphrase** (Server → Backups → *Passphrase*) in your password manager. Without it the copies can't be opened. On a fresh VM, run `./bootstrap.sh` and choose *Restore a backup from Google Drive* on the setup page.
 

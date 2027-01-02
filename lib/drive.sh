@@ -124,10 +124,51 @@ drive_upload() {
     sleep "$wait"; attempt=$((attempt + 1))
   done
   (( rc == 0 )) && drive_list | grep -qx "$name" \
-    || { drive_fail "$name" "uploading $name failed — the backup itself is fine, on this machine. Details: ${LOG:-the log}"; return 1; }
+    || { drive_fail "$name" "the copy didn't go up yet — ninjarr tries again every hour until the next backup. The backup itself is fine, on this machine. Details: ${LOG:-the log}"; return 1; }
   drive_prune "$keep"
   drive_status ok "$name" ""
   ok "copied to Google Drive as $(drive_folder)/$name ($(drive_list | wc -l) there)"
+}
+
+# Google's limit is shared by everyone who uses rclone, so a night when it's used up can last
+# all of the upload's tries. A copy that didn't go up is tried again every hour, in the background
+# (ninjarr-drive-upload, started from the 5-minute pass), until it's there or a newer backup
+# takes its place.
+DRIVE_RETRY_EVERY=3600
+
+# drive_retry_file — the backup here whose copy should be tried again now; nothing when none is due
+drive_retry_file() {
+  local f="$ROOT/.state/drive.json" name at file newest
+  drive_on && [[ -s "$(drive_conf)" && -s "$f" ]] || return 0
+  [[ "$(jq -r '.ok' "$f" 2>/dev/null)" == false ]] || return 0
+  name=$(jq -r '.name // ""' "$f" 2>/dev/null); at=$(jq -r '.at // 0' "$f" 2>/dev/null)
+  [[ "$name" =~ $DRIVE_NAME_RE && "$at" =~ ^[0-9]+$ ]] || return 0
+  (( $(date +%s) - at >= DRIVE_RETRY_EVERY )) || return 0
+  file="$(backup_dir)/${name%.gpg}"
+  [[ -f "$file" ]] || return 0
+  # shellcheck disable=SC2012  # ninjarr's own names, nothing ls could mangle
+  newest=$(ls -1t "$(backup_dir)"/ninjarr-*.tar.gz 2>/dev/null | head -n 1) || true
+  [[ "$newest" == "$file" ]] || return 0
+  printf '%s' "$file"
+}
+
+# drive_retry_start — from the 5-minute pass: starts the background try when one is due
+drive_retry_start() {
+  [[ -n "$(drive_retry_file)" ]] || return 0
+  command -v systemd-run >/dev/null && [[ -d /run/systemd/system ]] || return 0
+  systemctl is-active --quiet ninjarr-drive-upload 2>/dev/null && return 0
+  systemd-run --quiet --collect --unit=ninjarr-drive-upload "$ROOT/bootstrap.sh" drive-retry >/dev/null 2>&1 || true
+}
+
+# drive-retry — the background try; steps aside while a backup or restore runs
+drive_retry() {
+  local file
+  mkdir -p "$ROOT/.state"; exec 6>"$ROOT/.state/backup.lock"
+  flock -n 6 || return 0
+  file=$(drive_retry_file)
+  [[ -n "$file" ]] || return 0
+  info "trying the copy on Google Drive again"
+  drive_upload "$file" || true
 }
 
 # drive_decrypt FILE.gpg OUT — a backup from Drive back into a .tar.gz. Tries the passphrase in
