@@ -182,7 +182,19 @@ git clone https://github.com/DBCooperX/ninjarr.git /opt/ninjarr-src && cd /opt/n
 
 **Google Drive (optional).** Dojo → Server → Backups → *Connect* links your Drive once. From then on every backup is **encrypted** and copied to a `ninjarr-backups` folder; ninjarr only sees the files it creates there. Drive keeps as many as the VM (`DRIVE_KEEP` to change that), and deleting one in Dojo deletes its copy. When Google turns an upload away, ninjarr tries again after 1, 3 and 10 minutes, then every hour until the next backup, and tells you once if it still fails.
 
-**Keep the passphrase** (Server → Backups → *Passphrase*) in your password manager. Without it the copies can't be opened. On a fresh VM, run `./bootstrap.sh` and choose *Restore a backup from Google Drive* on the setup page.
+**Your own Google app.** ninjarr signs in to Drive through a Google app you make once (free, about 10 minutes). Without one it uses rclone's app, which every rclone user shares, so Google often turns copies away. Dojo shows these steps when you press *Connect*:
+
+1. In [Google Cloud](https://console.cloud.google.com/projectcreate), create a project (for example *ninjarr*).
+2. Enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).
+3. In [Google Auth Platform](https://console.cloud.google.com/auth/overview), press *Get started*: name *ninjarr*, your email, audience *External*.
+4. *Data Access* → *Add or remove scopes*: tick `…/auth/drive.file`, *Update*, *Save*.
+5. *Branding*: a home page and a privacy policy link (any page of yours; a free GitHub Pages site works), and its domain under *Authorized domains*.
+6. *Audience* → *Publish app*. Left in testing, Google signs ninjarr out every 7 days.
+7. *Clients* → *Create client*, type *Desktop app*. Paste the Client ID and secret into Dojo (or `DRIVE_CLIENT_ID` / `DRIVE_CLIENT_SECRET` in ninjarr.env).
+
+At the sign-in Google may say it hasn't verified the app: it's yours, so press *Advanced* → *Go to ninjarr*. ninjarr only sees the files the app it signed in with put there, so after switching apps the older copies stay in the folder until you delete them on drive.google.com, and restoring on a new machine needs the same Client ID and secret.
+
+**Keep the passphrase** (Server → Backups → *Passphrase*) and your Google app's Client ID and secret in your password manager. Without them the copies can't be opened. On a fresh VM, run `./bootstrap.sh` and choose *Restore a backup from Google Drive* on the setup page.
 
 <details>
 <summary>Google Drive from the terminal</summary>
@@ -194,7 +206,7 @@ ssh -L 53682:127.0.0.1:53682 you@ninjarr.lan     # from your PC
 cd /opt/ninjarr-src && sudo ./bootstrap.sh drive-setup
 ```
 
-Open the `http://127.0.0.1:53682/auth…` link it shows, sign in and allow access. No SSH? Install rclone on a PC, run `rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"` and pass what it prints: `sudo ./bootstrap.sh drive-setup '<that>'`.
+Open the `http://127.0.0.1:53682/auth…` link it shows, sign in and allow access. No SSH? Install rclone on a PC, run the `rclone authorize "drive" "…"` line drive-setup shows and pass what it prints: `sudo ./bootstrap.sh drive-setup '<that>'`.
 
 To restore a copy by hand, download it from the `ninjarr-backups` folder and run `./bootstrap.sh restore ninjarr-20261022-043012.tar.gz.gpg`; it asks for the passphrase. To stop the copies, press *Disconnect* in Dojo or set `DRIVE_BACKUP='no'` in ninjarr.env.
 </details>

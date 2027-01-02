@@ -5,18 +5,48 @@
 # makes (nightly, and Dojo's "Back up now") is encrypted with DRIVE_PASSPHRASE (gpg, AES-256) and
 # streamed into the folder DRIVE_FOLDER on Drive with rclone; the newest DRIVE_KEEP stay there.
 # rclone only gets Google's "drive.file" access: the files it made itself, nothing else on the Drive.
-# Its sign-in lives in .state/drive/rclone.conf, never in the repo. The upload never fails the
+# It signs in through your own Google app (DRIVE_CLIENT_ID/DRIVE_CLIENT_SECRET, made once in Google's
+# console, README "Your own Google app"); without one, through rclone's app that all rclone users
+# share, which Google often turns away. Its sign-in lives in .state/drive/rclone.conf, never in the repo. The upload never fails the
 # backup itself: the local file is there either way, and .state/drive.json says how it went (Dojo).
 
 DRIVE_REMOTE=ninjarr-drive
 DRIVE_NAME_RE='^ninjarr-[0-9]{8}-[0-9]{6}\.tar\.gz(\.gpg)?$'
 DRIVE_SCOPE_B64=eyJzY29wZSI6ImRyaXZlLmZpbGUifQ     # {"scope":"drive.file"}, for rclone authorize
+# drive_blob — the same with your own app in it, for `rclone authorize` on another PC (unpadded base64)
+drive_blob() {
+  drive_own_app || { printf '%s' "$DRIVE_SCOPE_B64"; return 0; }
+  jq -cn --arg id "$DRIVE_CLIENT_ID" --arg s "${DRIVE_CLIENT_SECRET:-}" '{scope: "drive.file", client_id: $id, client_secret: $s}' \
+    | tr -d '\n' | base64 -w0 | tr -d '='
+}
 
 drive_conf()   { printf '%s' "$ROOT/.state/drive/rclone.conf"; }
 drive_folder() { printf '%s' "${DRIVE_FOLDER:-ninjarr-backups}"; }
 drive_on()     { [[ "${DRIVE_BACKUP:-no}" == yes ]]; }
 drive_keep()   { local k=${DRIVE_KEEP:-${BACKUP_KEEP:-7}}; [[ "$k" =~ ^[0-9]{1,3}$ ]] && (( k >= 1 )) || k=7; printf '%s' "$k"; }
 drive_rclone() { rclone --config "$(drive_conf)" --log-file "${LOG:-/dev/null}" --log-level NOTICE "$@"; }
+
+# Your own Google app: a Client ID and secret from Google's console ("Desktop app" client)
+DRIVE_ID_RE='^[0-9]{6,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$'
+DRIVE_SECRET_RE='^[A-Za-z0-9_-]{10,100}$'
+drive_own_app() { [[ -n "${DRIVE_CLIENT_ID:-}" ]]; }
+
+# drive_app_set ID SECRET — the Google app to sign in with, into ninjarr.env (both empty: rclone's)
+drive_app_set() {
+  local id=$1 secret=$2
+  if [[ -n "$id$secret" ]]; then
+    [[ "$id" =~ $DRIVE_ID_RE ]] || die "that's not a Client ID: it looks like 123456789012-abc….apps.googleusercontent.com"
+    [[ "$secret" =~ $DRIVE_SECRET_RE ]] || die "that's not a Client secret: Google shows it next to the Client ID (GOCSPX-…)"
+  fi
+  env_set DRIVE_CLIENT_ID "$id"; env_set DRIVE_CLIENT_SECRET "$secret"; env_save
+}
+
+# drive_app_env — the app for `rclone authorize`, as rclone reads it from the environment (so the
+# secret isn't on a command line)
+drive_app_env() {
+  drive_own_app || return 0
+  printf "RCLONE_DRIVE_CLIENT_ID='%s'\nRCLONE_DRIVE_CLIENT_SECRET='%s'\n" "$DRIVE_CLIENT_ID" "${DRIVE_CLIENT_SECRET:-}"
+}
 
 # need_tool COMMAND PACKAGE — installs PACKAGE with apt when COMMAND is missing
 need_tool() {
@@ -220,15 +250,26 @@ drive_setup() {
   if [[ -n "$token" ]]; then
     token=$(drive_token "$token") \
       || { rm -f "$tmp"; die "that's not what rclone authorize prints (the text between ---> and <---End paste)"; }
-    printf '[%s]\ntype = drive\nscope = drive.file\ntoken = %s\n' "$DRIVE_REMOTE" "$token" >"$tmp"
+    { printf '[%s]\ntype = drive\nscope = drive.file\n' "$DRIVE_REMOTE"
+      drive_own_app && printf 'client_id = %s\nclient_secret = %s\n' "$DRIVE_CLIENT_ID" "${DRIVE_CLIENT_SECRET:-}"
+      printf 'token = %s\n' "$token"; } >"$tmp"
   else
+    if ! drive_own_app && { : </dev/tty; } 2>/dev/null; then
+      local id secret
+      printf '\n   ninjarr signs in through your own Google app (README, "Your own Google app").\n'
+      printf '   Without one, Enter twice: rclone'"'"'s shared app, which Google often turns away.\n\n'
+      read -rp "   Client ID: " id </dev/tty; read -rsp "   Client secret: " secret </dev/tty; printf '\n'
+      drive_app_set "$id" "$secret"
+    fi
     printf '\n   Sign-in goes through your PC'"'"'s browser. Connect to this VM like this first:\n\n'
     printf '     %sssh -L 53682:127.0.0.1:53682 %s@%s%s\n\n' "$B" "${SUDO_USER:-you}" "$(host_ip)" "$X"
     printf '   then run %ssudo ./bootstrap.sh drive-setup%s in that session and open the link below.\n' "$B" "$X"
-    printf '   (No SSH? Run %srclone authorize "drive" "%s"%s on a PC with\n' "$B" "$DRIVE_SCOPE_B64" "$X"
+    printf '   (No SSH? Run %srclone authorize "drive" "%s"%s on a PC with\n' "$B" "$(drive_blob)" "$X"
     printf '   rclone and pass what it prints: sudo ./bootstrap.sh drive-setup '"'"'<that>'"'"')\n\n'
     rm -f "$tmp"
-    rclone --config "$tmp" config create "$DRIVE_REMOTE" drive scope=drive.file >/dev/null || true
+    local app=()
+    drive_own_app && app=("client_id=$DRIVE_CLIENT_ID" "client_secret=${DRIVE_CLIENT_SECRET:-}")
+    rclone --config "$tmp" config create "$DRIVE_REMOTE" drive scope=drive.file "${app[@]}" >/dev/null || true
     grep -q '^token = ' "$tmp" 2>/dev/null || { rm -f "$tmp"; die "the sign-in didn't finish — nothing changed"; }
   fi
   chmod 600 "$tmp"; mv "$tmp" "$conf"
@@ -278,7 +319,7 @@ drive_auth_running() { pgrep -f "rclone authorize drive $DRIVE_SCOPE_B64" >/dev/
 drive_auth_stop() {
   systemctl stop ninjarr-drive-auth >/dev/null 2>&1 || true
   pkill -f "rclone authorize drive $DRIVE_SCOPE_B64" >/dev/null 2>&1 || true
-  rm -f "$ROOT/.state/drive/auth.json"
+  rm -f "$ROOT/.state/drive/auth.json" "$ROOT/.state/drive/app.env"
 }
 
 drive_connect() {
@@ -287,9 +328,17 @@ drive_connect() {
   need_tool gpg gnupg
   mkdir -p "$d"; chmod 700 "$d"
   drive_auth_stop
+  # the Google app typed into Dojo: Client ID, then secret (an empty secret for the same ID keeps it)
+  local f="$ROOT/.state/dojo/drive-app" id secret
+  if [[ -f "$f" && ! -L "$f" ]]; then
+    { IFS= read -r id || true; IFS= read -r secret || true; } < <(head -c 400 "$f"); rm -f "$f"
+    [[ -z "$secret" && -n "$id" && "$id" == "${DRIVE_CLIENT_ID:-}" ]] && secret=${DRIVE_CLIENT_SECRET:-}
+    drive_app_set "$id" "$secret"
+  fi
+  (umask 077; drive_app_env >"$d/app.env")
   out="$d/authorize.out"; : >"$out"; chmod 600 "$out"
   # 15 minutes to sign in, then it's given up
-  local cmd="exec timeout 900 rclone authorize drive $DRIVE_SCOPE_B64 --auth-no-open-browser >'$out' 2>&1"
+  local cmd="set -a; . '$d/app.env'; set +a; exec timeout 900 rclone authorize drive $DRIVE_SCOPE_B64 --auth-no-open-browser >'$out' 2>&1"
   if command -v systemd-run >/dev/null && [[ -d /run/systemd/system ]]; then
     systemd-run --quiet --collect --unit=ninjarr-drive-auth bash -c "$cmd" || die "couldn't start rclone's sign-in"
   else

@@ -201,6 +201,8 @@ def set_quality_dismissed(key, on):
 
 BACKUP_NAME = re.compile(r"^ninjarr-\d{8}-\d{6}\.tar\.gz$")
 DRIVE_NAME = re.compile(r"^ninjarr-\d{8}-\d{6}\.tar\.gz(\.gpg)?$")
+DRIVE_ID = re.compile(r"^[0-9]{6,20}-[a-z0-9]{10,64}\.apps\.googleusercontent\.com$")      # your own Google app (lib/drive.sh)
+DRIVE_SECRET = re.compile(r"^[A-Za-z0-9_-]{10,100}$")
 
 
 def backup_time(text):
@@ -251,7 +253,8 @@ def drive_state(env):
     return {"ok": d.get("ok"), "at": d.get("at"), "name": d.get("name") or "", "message": d.get("message") or "",
             "last_ok": d.get("last_ok"), "folder": d.get("folder") or env.get("DRIVE_FOLDER") or "ninjarr-backups",
             "count": len(copies), "keep": d.get("keep"), "encrypted": env.get("DRIVE_ENCRYPT", "yes") != "no",
-            "has_passphrase": bool(env.get("DRIVE_PASSPHRASE")), "files": copies}
+            "has_passphrase": bool(env.get("DRIVE_PASSPHRASE")), "files": copies,
+            "client_id": env.get("DRIVE_CLIENT_ID", "")}
 
 
 _cache = {}      # key: (when, value, the apps that didn't answer)

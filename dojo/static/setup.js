@@ -86,7 +86,7 @@ async function setupRestore() {
   const d = await api("/api/drive/setup").catch(() => ({})), files = d.files || [];
   const connect = label => `<button type="button" class="btn ${label === "Connect" ? "primary" : ""}" id="driveconnect">${label}</button>`;
   const body = d.auth ? `<h2>Connect Google Drive</h2>${driveSignin(d.auth)}`
-    : !d.connected ? `<h2>Connect Google Drive</h2><p class="lead-s">Sign in with the Google account your old machine copied its backups to. ninjarr only sees the files it put there.</p>${connect("Connect")}`
+    : !d.connected ? `<h2>Connect Google Drive</h2><p class="lead-s">Sign in with the Google account your old machine copied its backups to, through the same Google app it used. ninjarr only sees the files it put there.</p>${connect("Connect")}`
     : !files.length ? `<h2>No backups found</h2><p class="lead-s">This Google account has no ninjarr backups in its <b>ninjarr-backups</b> folder. Maybe they're on another account?</p>${connect("Use another account")}`
     : `<h2>Pick a backup</h2>
         <div class="picks">${files.map((x, i) => `<label><input type="radio" name="bk" value="${esc(x.name)}"${i ? "" : " checked"}><span>${esc(when(x.mtime))}</span>${i ? "" : pill("newest")}</label>`).join("")}</div>
@@ -94,7 +94,7 @@ async function setupRestore() {
         <p class="lead-s">Every app comes back as it was in that backup: settings, library, watch history, and the same login. This takes 5 to 15 minutes; the log shows here and in your terminal.</p>
         <div class="actions"><button type="button" class="btn primary big" id="restore">Restore my stack</button>${connect("Use another account")}</div><p class="result fail" id="rerr" role="alert"></p>`;
   setupFrame("Restore from Google Drive", "Your stack exactly as it was, from the encrypted copy your old machine kept on Google Drive.", `
-    <section class="panel section">${body}</section><p class="note"><button class="linkbtn" id="tonew">Set up from scratch instead</button></p>`);
+    <section class="panel section">${body}${d.auth ? "" : driveApp(d.client_id)}</section><p class="note"><button class="linkbtn" id="tonew">Set up from scratch instead</button></p>`);
   $("#tonew").onclick = setupWizard;
   bindDrive(null, setupRestore);
   const go = $("#restore"), says = $("#rerr");

@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from flask import Blueprint, abort, jsonify, request, send_file
 
 import files
-from common import BACKUP_NAME, DOJO_STATE, DRIVE_NAME, STATE, backup_path, drive_files, drive_json, drive_state, env_read, list_backups, setup_mode
+from common import BACKUP_NAME, DOJO_STATE, DRIVE_ID, DRIVE_NAME, DRIVE_SECRET, STATE, backup_path, drive_files, drive_json, drive_state, env_read, list_backups, setup_mode
 from jobs import queue_job, running_job
 from login import same
 
@@ -19,6 +19,21 @@ def drive_auth():
     if not str(a.get("url", "")).startswith("https://accounts.google.com/") or time.time() - (a.get("at") or 0) > 14 * 60:
         return None
     return {"url": a["url"], "until": a["at"] + 15 * 60}
+
+
+@bp.post("/api/drive/app")
+def api_drive_app():
+    """The Google app to sign in with, for the next Connect: your own (Client ID and secret), or
+    both empty for rclone's shared one. An empty secret with the same Client ID keeps the one there."""
+    body = request.get_json(silent=True) or {}
+    cid, secret = str(body.get("client_id", "")).strip(), str(body.get("client_secret", "")).strip()
+    keeps = cid and not secret and cid == env_read().get("DRIVE_CLIENT_ID")
+    if cid and not DRIVE_ID.match(cid):
+        return jsonify(ok=False, message="That's not a Client ID. It looks like 123456789012-abc….apps.googleusercontent.com."), 400
+    if (cid or secret) and not keeps and not DRIVE_SECRET.match(secret):
+        return jsonify(ok=False, message="Paste the Client secret too. Google shows it next to the Client ID (GOCSPX-…)."), 400
+    files.write(DOJO_STATE / "drive-app", f"{cid}\n{secret}\n", private=True)
+    return jsonify(ok=True)
 
 
 @bp.post("/api/drive/code")
@@ -47,7 +62,8 @@ def api_drive_code():
 def api_drive_setup():
     """First-run setup on a fresh VM: Google Drive connected only to restore a backup from."""
     connected = (STATE / "drive" / "rclone.conf").is_file()
-    return jsonify(auth=drive_auth(), connected=connected, files=drive_files(drive_json()) if connected else [])
+    return jsonify(auth=drive_auth(), connected=connected, files=drive_files(drive_json()) if connected else [],
+                   client_id=env_read().get("DRIVE_CLIENT_ID", ""))
 
 
 @bp.post("/api/drive/restore")
